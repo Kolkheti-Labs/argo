@@ -3,7 +3,8 @@
 //! keep `total_borrow_assets <= total_supply_assets`.
 //!
 //! In M1 `on_behalf` must be the authorised `caller` for withdraw, borrow and
-//! withdraw_collateral; manager authorisation (F17) is M3.
+//! withdraw_collateral; manager authorisation (F17) is M3. `supply` and
+//! `supply_collateral` refuse a plain key as `on_behalf` (D17).
 
 use crate::{
     accrue, assert_exactly_one, now_ms, read_market, read_position, read_price, same, token, write,
@@ -29,6 +30,39 @@ fn assert_caller(caller: &AccountWithMetadata, on_behalf: &AccountId) {
         "caller must be a program-owned account"
     );
     assert_eq!(&caller.account_id, on_behalf, "caller is not on_behalf");
+}
+
+/// Refuses a plain key as `on_behalf` (D17): on LEZ v0.2.4 it can never act as
+/// `caller`, so a deposit made for it would be locked. The payer qualifies (a
+/// holding of the pinned token program). Anyone else comes as `owner`, the one
+/// trailing input, and must be program-owned like any caller (D15). A plain key
+/// is refused even while fresh: once it signs a transaction that leaves it
+/// unowned, rule 7 means it can never be claimed. As in Morpho, an id nobody
+/// acts for (a program-owned account no program ever acts for) is not detected.
+fn assert_owner_can_act(
+    payer: &AccountWithMetadata,
+    on_behalf: &AccountId,
+    owner: &[AccountWithMetadata],
+) {
+    if &payer.account_id == on_behalf {
+        assert!(
+            owner.is_empty(),
+            "on_behalf is the payer: pass no owner account"
+        );
+        return;
+    }
+    let [owner] = owner else {
+        panic!("on_behalf is not the payer: pass its account last");
+    };
+    assert_eq!(
+        &owner.account_id, on_behalf,
+        "owner account is not on_behalf"
+    );
+    assert_ne!(
+        owner.account.program_owner,
+        lee_core::program::DEFAULT_PROGRAM_ID,
+        "on_behalf is not program-owned, so it could never act on the position"
+    );
 }
 
 fn assert_loan_vault(vault: &AccountWithMetadata, m: &Market, id: &[u8; 32], pid: &ProgramId) {
@@ -96,7 +130,8 @@ fn assert_healthy(m: &Market, p: &argo_lending_core::Position, price: u128) {
     assert!(ok, "position would be unhealthy");
 }
 
-/// Supply loan assets on behalf of `on_behalf`.
+/// Supply loan assets on behalf of `on_behalf`. `owner` is empty when
+/// `on_behalf` is the payer, else `on_behalf`'s own account (D17).
 #[allow(
     clippy::too_many_arguments,
     reason = "one argument per account the instruction touches"
@@ -107,12 +142,19 @@ pub fn supply(
     loan_vault: AccountWithMetadata,
     payer_holding: AccountWithMetadata,
     clock: AccountWithMetadata,
+    owner: Vec<AccountWithMetadata>,
     assets: u128,
     shares: u128,
     on_behalf: AccountId,
     self_program_id: ProgramId,
 ) -> Output {
-    crate::assert_runtime_checked(&[&market, &position, &loan_vault, &payer_holding, &clock]);
+    assert_owner_can_act(&payer_holding, &on_behalf, &owner);
+    let inputs: Vec<&AccountWithMetadata> =
+        [&market, &position, &loan_vault, &payer_holding, &clock]
+            .into_iter()
+            .chain(owner.iter())
+            .collect();
+    crate::assert_runtime_checked(&inputs);
     assert_exactly_one(assets, shares);
     let (mut m, id) = read_market(&market, &self_program_id);
     assert_loan_vault(&loan_vault, &m, &id, &self_program_id);
@@ -147,13 +189,14 @@ pub fn supply(
         .checked_add(assets)
         .expect("supply assets overflow");
 
-    let posts = vec![
+    let mut posts = vec![
         AccountPostState::new(write(market.account, &m)),
         crate::position_post(position, &p, claim, position_seed(&id, &on_behalf)),
         same(&loan_vault),
         same(&payer_holding),
         same(&clock),
     ];
+    posts.extend(owner.iter().map(same));
     (
         posts,
         vec![token::transfer_from_user(payer_holding, loan_vault, assets)],
@@ -246,17 +289,28 @@ pub fn withdraw(
     )
 }
 
-/// Add collateral on behalf of `on_behalf`. Does not accrue (Morpho).
+/// Add collateral on behalf of `on_behalf`. Does not accrue (Morpho). `owner`
+/// is empty when `on_behalf` is the payer, else `on_behalf`'s own account (D17).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one argument per account the instruction touches"
+)]
 pub fn supply_collateral(
     market: AccountWithMetadata,
     position: AccountWithMetadata,
     collateral_vault: AccountWithMetadata,
     payer_holding: AccountWithMetadata,
+    owner: Vec<AccountWithMetadata>,
     assets: u128,
     on_behalf: AccountId,
     self_program_id: ProgramId,
 ) -> Output {
-    crate::assert_runtime_checked(&[&market, &position, &collateral_vault, &payer_holding]);
+    assert_owner_can_act(&payer_holding, &on_behalf, &owner);
+    let inputs: Vec<&AccountWithMetadata> = [&market, &position, &collateral_vault, &payer_holding]
+        .into_iter()
+        .chain(owner.iter())
+        .collect();
+    crate::assert_runtime_checked(&inputs);
     assert_ne!(assets, 0, "zero assets");
     let (m, id) = read_market(&market, &self_program_id);
     assert_collateral_vault(&collateral_vault, &m, &id, &self_program_id);
@@ -272,12 +326,13 @@ pub fn supply_collateral(
         .checked_add(assets)
         .expect("collateral overflow");
 
-    let posts = vec![
+    let mut posts = vec![
         same(&market),
         crate::position_post(position, &p, claim, position_seed(&id, &on_behalf)),
         same(&collateral_vault),
         same(&payer_holding),
     ];
+    posts.extend(owner.iter().map(same));
     (
         posts,
         vec![token::transfer_from_user(

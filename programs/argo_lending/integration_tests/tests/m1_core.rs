@@ -24,8 +24,11 @@ use lee::{
     program_deployment_transaction, public_transaction, PrivateKey, ProgramDeploymentTransaction,
     PublicKey, PublicTransaction, V03State,
 };
-use lee_core::account::{Account, AccountId, Data, Nonce};
-use lee_core::program::ProgramId;
+use lee_core::account::{Account, AccountId, AccountWithMetadata, Data, Nonce};
+use lee_core::program::{InstructionData, ProgramId, ProgramOutput};
+use risc0_zkvm::{default_executor, ExecutorEnv};
+use std::cell::RefCell;
+use std::collections::VecDeque;
 
 const TOKEN_BIN: &[u8] = include_bytes!("../../../../vendor/lez-programs-v2.0.1/token.bin");
 const TWAP_BIN: &[u8] = include_bytes!("../../../../vendor/lez-programs-v2.0.1/twap_oracle.bin");
@@ -195,7 +198,17 @@ fn submit(
         .collect();
     let msg = public_transaction::Message::try_new(argo(), accounts, nonces, ix)?;
     let ws = public_transaction::WitnessSet::for_message(&msg, signers);
-    st.transition_from_public_transaction(&PublicTransaction::new(msg, ws), 1, T0)
+    let legs = RECORD.with(|r| r.borrow().is_some().then(|| measure(st, &msg, signers)));
+    let tx = PublicTransaction::new(msg, ws);
+    if let Some(legs) = legs {
+        let row = Row {
+            name: instruction_name(ix),
+            legs,
+            tx_bytes: borsh::to_vec(&tx).unwrap().len(),
+        };
+        RECORD.with(|r| r.borrow_mut().as_mut().unwrap().push(row));
+    }
+    st.transition_from_public_transaction(&tx, 1, T0)
 }
 
 fn balance(st: &V03State, id: AccountId) -> u128 {
@@ -330,6 +343,18 @@ fn market_state_with_market() -> V03State {
     st
 }
 
+/// `on_behalf`'s own account goes last when it is not the payer (D17).
+fn with_owner(
+    mut accounts: Vec<AccountId>,
+    payer: &PrivateKey,
+    on_behalf: AccountId,
+) -> Vec<AccountId> {
+    if on_behalf != id_of(payer) {
+        accounts.push(on_behalf);
+    }
+    accounts
+}
+
 fn supply(
     st: &mut V03State,
     payer: &PrivateKey,
@@ -339,13 +364,17 @@ fn supply(
     let i = ids();
     submit(
         st,
-        vec![
-            i.market,
-            position(&on_behalf),
-            i.loan_vault,
-            id_of(payer),
-            CLOCK_01_ACCOUNT_ID,
-        ],
+        with_owner(
+            vec![
+                i.market,
+                position(&on_behalf),
+                i.loan_vault,
+                id_of(payer),
+                CLOCK_01_ACCOUNT_ID,
+            ],
+            payer,
+            on_behalf,
+        ),
         &[payer],
         &Instruction::Supply {
             assets,
@@ -364,7 +393,11 @@ fn supply_collateral(
     let i = ids();
     submit(
         st,
-        vec![i.market, position(&on_behalf), i.coll_vault, id_of(payer)],
+        with_owner(
+            vec![i.market, position(&on_behalf), i.coll_vault, id_of(payer)],
+            payer,
+            on_behalf,
+        ),
         &[payer],
         &Instruction::SupplyCollateral { assets, on_behalf },
     )
@@ -859,6 +892,92 @@ fn create_market_guards() {
     );
 }
 
+/// D7 at creation, not only on later reads: a market's feed can never change,
+/// so a feed for the wrong pair, or one owned by another program, is refused
+/// when the market is created (adp's review).
+#[test]
+fn create_market_refuses_a_wrong_pair_or_wrong_owner_feed() {
+    let mut st = base_state();
+    // Base and quote swapped.
+    set_price(&mut st, price_acc(), loan_def(), coll_def(), PRICE_ONE, T0);
+    fails_with(
+        create(&mut st, params(), descriptor()),
+        "oracle base is not the collateral token",
+    );
+    // Right base, wrong quote.
+    set_price(
+        &mut st,
+        price_acc(),
+        coll_def(),
+        AccountId::new([77; 32]),
+        PRICE_ONE,
+        T0,
+    );
+    fails_with(
+        create(&mut st, params(), descriptor()),
+        "oracle quote is not the loan token",
+    );
+    // Right pair, but the account belongs to another program.
+    set_price(&mut st, price_acc(), coll_def(), loan_def(), PRICE_ONE, T0);
+    let mut moved = st.get_account_by_id(price_acc());
+    moved.program_owner = [8; 8];
+    st.force_insert_account(price_acc(), moved);
+    fails_with(
+        create(&mut st, params(), descriptor()),
+        "price account not owned by the oracle program",
+    );
+    assert_eq!(
+        st.get_account_by_id(ids().market),
+        Account::default(),
+        "no market was created"
+    );
+    // The right feed works.
+    set_price(&mut st, price_acc(), coll_def(), loan_def(), PRICE_ONE, T0);
+    create(&mut st, params(), descriptor()).expect("create");
+}
+
+/// `create_market`'s own account checks, one swapped account at a time (adp's
+/// review): the creator's holding of the wrong token, and each per-market
+/// derived id (market, both vaults, dead position). The
+/// token and claim legs would reject most of these too; Argo refuses them first,
+/// and no market is created.
+#[test]
+fn create_market_refuses_each_swapped_account() {
+    let stranger = AccountId::new([90; 32]);
+    // (slot in `create_market_accounts`, replacement, expected reason)
+    let cases = [
+        (9, id_of(&bob()), "holding is for another token"),
+        (1, stranger, "market id mismatch"),
+        (2, stranger, "loan vault id mismatch"),
+        (3, stranger, "collateral vault id mismatch"),
+        (4, stranger, "dead position id mismatch"),
+    ];
+    for (slot, replacement, reason) in cases {
+        let mut st = base_state();
+        let mut accounts = create_market_accounts(&params(), &descriptor());
+        accounts[slot] = replacement;
+        // The creator's holding is the signer, so a swapped holding signs itself.
+        let signer = if slot == 9 { bob() } else { alice() };
+        fails_with(
+            submit(
+                &mut st,
+                accounts,
+                &[&signer],
+                &Instruction::CreateMarket {
+                    params: params(),
+                    oracle: descriptor(),
+                },
+            ),
+            reason,
+        );
+        assert_eq!(
+            st.get_account_by_id(ids().market),
+            Account::default(),
+            "{reason}: no market was created"
+        );
+    }
+}
+
 /// Accrual scaffolding (D8, D9): an operation at a later clock moves
 /// `last_update_ms` forward; an earlier clock never moves it back. M1 has no
 /// rate, so totals do not change.
@@ -1070,14 +1189,13 @@ fn admin_operations_are_admin_only() {
 }
 
 /// D15: a plain key that no program owns cannot act as a position owner (it
-/// would be dropped from Argo's output after its first signature).
+/// would be dropped from Argo's output after its first signature). Since D17
+/// nobody can open a position for one either; this checks the caller rule alone.
 #[test]
 fn unowned_key_cannot_be_caller() {
     let mut st = funded();
     let k = key(30);
     let kid = id_of(&k);
-    st.force_insert_account(id_of(&bob_coll2()), holding(coll_def(), 1_000_000));
-    supply_collateral(&mut st, &bob_coll2(), 1_000_000, kid).expect("anyone may supply for k");
     let i = ids();
     fails_with(
         submit_as(
@@ -1099,6 +1217,110 @@ fn unowned_key_cannot_be_caller() {
             },
         ),
         "caller must be a program-owned account",
+    );
+}
+
+/// D17 (Logos M1 review, Q3): a plain key cannot be given a position.
+/// Supplying for someone else passes their account, which must be
+/// program-owned; a plain key, used or fresh, is refused and nothing moves. The
+/// trailing account must be `on_behalf`'s, and is left out when `on_behalf` is
+/// the payer.
+#[test]
+fn on_behalf_must_be_able_to_act() {
+    let mut st = funded();
+    let payer = bob_coll2();
+    st.force_insert_account(id_of(&payer), holding(coll_def(), 1_000_000));
+    let before = market_state(&st);
+
+    // A plain key that has signed before can never become program-owned.
+    let used = id_of(&key(33));
+    st.force_insert_account(
+        used,
+        Account {
+            nonce: Nonce(1),
+            ..Account::default()
+        },
+    );
+    fails_with(
+        supply(&mut st, &alice(), 1, used),
+        "could never act on the position",
+    );
+    // A fresh one is refused too: it loses that chance the moment it signs
+    // anything while unowned.
+    fails_with(
+        supply_collateral(&mut st, &payer, 1, id_of(&key(34))),
+        "could never act on the position",
+    );
+    assert_eq!(market_state(&st), before);
+    assert_eq!(balance(&st, id_of(&payer)), 1_000_000, "nothing moved");
+
+    // Someone else's holding qualifies: bob's second holding tops up bob's position.
+    let b = id_of(&bob());
+    let had = position_state(&st, &b).collateral;
+    supply_collateral(&mut st, &payer, 1_000, b).expect("collateral for bob");
+    assert_eq!(position_state(&st, &b).collateral, had + 1_000);
+    // The same for `supply`, where the trailing account comes after the clock:
+    // alice2 supplies for alice, and alice can withdraw it.
+    let (a, a2) = (id_of(&alice()), id_of(&alice2()));
+    st.force_insert_account(a2, holding(loan_def(), 1_000));
+    let shares = position_state(&st, &a).supply_shares;
+    let vault = balance(&st, ids().loan_vault);
+    supply(&mut st, &alice2(), 1_000, a).expect("supply for alice");
+    assert_eq!(balance(&st, a2), 0, "alice2 paid");
+    assert_eq!(balance(&st, ids().loan_vault), vault + 1_000);
+    assert!(
+        position_state(&st, &a).supply_shares > shares,
+        "alice got the shares"
+    );
+    withdraw(&mut st, &alice(), a, a2, 1_000).expect("alice withdraws it");
+    assert_eq!(balance(&st, a2), 1_000);
+
+    // The trailing account: required for someone else, must be theirs, and is
+    // absent when on_behalf is the payer.
+    let i = ids();
+    let other = id_of(&alice2());
+    let for_bob = Instruction::SupplyCollateral {
+        assets: 1,
+        on_behalf: b,
+    };
+    fails_with(
+        submit(
+            &mut st,
+            vec![i.market, position(&b), i.coll_vault, id_of(&payer)],
+            &[&payer],
+            &for_bob,
+        ),
+        "on_behalf is not the payer: pass its account last",
+    );
+    fails_with(
+        submit(
+            &mut st,
+            vec![i.market, position(&b), i.coll_vault, id_of(&payer), other],
+            &[&payer],
+            &for_bob,
+        ),
+        "owner account is not on_behalf",
+    );
+    let a = id_of(&alice());
+    fails_with(
+        submit(
+            &mut st,
+            vec![
+                i.market,
+                position(&a),
+                i.loan_vault,
+                a,
+                CLOCK_01_ACCOUNT_ID,
+                other,
+            ],
+            &[&alice()],
+            &Instruction::Supply {
+                assets: 1,
+                shares: 0,
+                on_behalf: a,
+            },
+        ),
+        "on_behalf is the payer: pass no owner account",
     );
 }
 
@@ -1668,4 +1890,169 @@ fn receiver_not_owned_by_the_token_program_is_rejected() {
         "holding not owned by the pinned token program",
     );
     assert_eq!(market_state(&st), before);
+}
+
+// -------------------------------------------------------------- compute ----
+
+/// LEZ v0.2.4's limit per program execution (`MAX_NUM_CYCLES_PUBLIC_EXECUTION`).
+const CYCLE_LIMIT: u64 = 32 * 1024 * 1024;
+
+thread_local! {
+    /// When set, `submit` also measures each transaction (`compute_table`).
+    static RECORD: RefCell<Option<Vec<Row>>> = const { RefCell::new(None) };
+}
+
+/// One measured transaction: every program execution it makes, in order.
+struct Row {
+    name: String,
+    legs: Vec<Leg>,
+    tx_bytes: usize,
+}
+
+struct Leg {
+    program: &'static str,
+    cycles: u64,
+}
+
+/// The variant name of `ix`, for the table.
+fn instruction_name(ix: &Instruction) -> String {
+    let full = format!("{ix:?}");
+    full.split([' ', '{']).next().unwrap().to_owned()
+}
+
+/// Runs one program the way v0.2.4's `Program::execute` does: inputs written
+/// as self id, caller id, pre-states, instruction words; RISC0's executor only,
+/// no proof. Returns the user cycles (`SessionInfo::cycles()`: no paging or po2
+/// padding, the figure LEZ 0.4 charges as gas) and the program's output.
+fn execute(
+    elf: &[u8],
+    program: ProgramId,
+    caller: Option<ProgramId>,
+    pre_states: &[AccountWithMetadata],
+    instruction: &InstructionData,
+) -> (u64, ProgramOutput) {
+    let mut env = ExecutorEnv::builder();
+    env.session_limit(Some(CYCLE_LIMIT));
+    env.write(&program).unwrap();
+    env.write(&caller).unwrap();
+    env.write(&pre_states.to_vec()).unwrap();
+    env.write(instruction).unwrap();
+    let info = default_executor()
+        .execute(env.build().unwrap(), elf)
+        .expect("execution within the per-execution cycle limit");
+    (
+        info.cycles(),
+        info.journal.decode().expect("program output"),
+    )
+}
+
+/// Replays `msg` against `st` as the v0.2.4 state machine would
+/// (`validated_state_diff/mod.rs:76-127, 278-279`): the top-level call with
+/// the signers authorised, then the chained calls depth-first, each with its
+/// own pre-states and its caller's program id.
+fn measure(st: &V03State, msg: &public_transaction::Message, signers: &[&PrivateKey]) -> Vec<Leg> {
+    let signer_ids: Vec<AccountId> = signers.iter().map(|k| id_of(k)).collect();
+    let pre_states: Vec<AccountWithMetadata> = msg
+        .account_ids
+        .iter()
+        .map(|id| AccountWithMetadata {
+            account: st.get_account_by_id(*id),
+            is_authorized: signer_ids.contains(id),
+            account_id: *id,
+        })
+        .collect();
+    let mut queue = VecDeque::from([(argo(), None, pre_states, msg.instruction_data.clone())]);
+    let mut legs = Vec::new();
+    while let Some((program, caller, pre_states, instruction)) = queue.pop_front() {
+        let (name, elf): (&'static str, &[u8]) = if program == argo() {
+            ("argo", argo_lending_methods::ARGO_LENDING_ELF)
+        } else if program == TOKEN_PROGRAM_ID {
+            ("token", TOKEN_BIN)
+        } else {
+            panic!("unexpected program in the chain")
+        };
+        let (cycles, output) = execute(elf, program, caller, &pre_states, &instruction);
+        legs.push(Leg {
+            program: name,
+            cycles,
+        });
+        for call in output.chained_calls.into_iter().rev() {
+            queue.push_front((
+                call.program_id,
+                Some(program),
+                call.pre_states,
+                call.instruction_data,
+            ));
+        }
+    }
+    legs
+}
+
+/// `n` as a percentage of `of`, two decimals, without float casts.
+fn percent(n: u64, of: u64) -> String {
+    let basis_points = n * 10_000 / of;
+    format!("{}.{:02}%", basis_points / 100, basis_points % 100)
+}
+
+/// Logos M1 review, Q8: cycles per execution and transaction size for `create_market`
+/// and the six operations, on the real Argo guest and the pinned token binary,
+/// replayed exactly as the v0.2.4 state machine runs them (no proof, so
+/// `RISC0_DEV_MODE` does not change the numbers). Same flow as
+/// `six_operations_end_to_end`. Prints the table with `--nocapture`; asserts only
+/// the per-execution limit, because exact counts depend on the build path
+/// (docs/m1/compute.md).
+#[test]
+fn compute_table() {
+    let mut st = base_state();
+    RECORD.with(|r| *r.borrow_mut() = Some(Vec::new()));
+    let (a, b) = (id_of(&alice()), id_of(&bob()));
+    create(&mut st, params(), descriptor()).expect("create market");
+    supply(&mut st, &alice(), 1_000_000, a).expect("supply");
+    supply_collateral(&mut st, &bob(), 2_000_000, b).expect("supply_collateral");
+    borrow(&mut st, &bob(), id_of(&bob_loan()), 500_000, price_acc()).expect("borrow");
+    repay(&mut st, &bob_loan(), 200_000, b).expect("repay");
+    withdraw_collateral(&mut st, &bob(), id_of(&bob_coll2()), 1_000_000)
+        .expect("withdraw_collateral");
+    withdraw(&mut st, &alice(), a, id_of(&alice2()), 100_000).expect("withdraw");
+    let rows = RECORD.with(|r| r.borrow_mut().take()).unwrap();
+    assert_eq!(rows.len(), 7, "create_market and the six operations");
+
+    eprintln!("\n== M1 compute: LEZ v0.2.4, RISC0 executor, user cycles per execution ==");
+    eprintln!(
+        "{:<20} {:>10} {:<34} {:>10} {:>15} {:>9}",
+        "operation", "argo", "token legs", "tx total", "max leg/32M", "tx bytes"
+    );
+    for row in &rows {
+        let argo_cycles: u64 = row
+            .legs
+            .iter()
+            .filter(|l| l.program == "argo")
+            .map(|l| l.cycles)
+            .sum();
+        let tokens: Vec<String> = row
+            .legs
+            .iter()
+            .filter(|l| l.program == "token")
+            .map(|l| l.cycles.to_string())
+            .collect();
+        let total: u64 = row.legs.iter().map(|l| l.cycles).sum();
+        let max_leg = row.legs.iter().map(|l| l.cycles).max().unwrap();
+        for leg in &row.legs {
+            assert!(
+                leg.cycles < CYCLE_LIMIT,
+                "{}: a {} leg exceeds the per-execution limit",
+                row.name,
+                leg.program
+            );
+        }
+        eprintln!(
+            "{:<20} {:>10} {:<34} {:>10} {:>15} {:>9}",
+            row.name,
+            argo_cycles,
+            tokens.join(" + "),
+            total,
+            percent(max_leg, CYCLE_LIMIT),
+            row.tx_bytes
+        );
+    }
 }

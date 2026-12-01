@@ -25,7 +25,7 @@ pub use ops::{borrow, repay, supply, supply_collateral, withdraw, withdraw_colla
 pub type Output = (Vec<AccountPostState>, Vec<ChainedCall>);
 
 /// Claim the `Config` singleton; the signing `admin` account becomes the admin
-/// authority. M2 replaces this with the RFP-001 admin-authority library.
+/// authority. M2 adds RFP-001 nominate/accept; the genesis check stays (D14).
 pub fn initialize(
     config: AccountWithMetadata,
     admin: AccountWithMetadata,
@@ -325,8 +325,28 @@ mod forged_input_tests {
             owned([2; 32]),
             owned([3; 32]),
             forged([8; 32], true),
+            vec![],
             1,
             AccountId::new([8; 32]),
+            ARGO,
+        );
+    }
+
+    /// D17: a plain key (here one that has signed before) is refused as
+    /// `on_behalf` before any other check runs.
+    #[test]
+    #[should_panic(expected = "on_behalf is not program-owned, so it could never act")]
+    fn plain_key_on_behalf_is_refused_in_supply() {
+        let _ = ops::supply(
+            owned([1; 32]),
+            owned([2; 32]),
+            owned([3; 32]),
+            owned([4; 32]),
+            owned([5; 32]),
+            vec![forged([7; 32], false)],
+            1,
+            0,
+            AccountId::new([7; 32]),
             ARGO,
         );
     }

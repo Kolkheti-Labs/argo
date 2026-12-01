@@ -177,6 +177,13 @@
           "writable": false,
           "signer": false,
           "init": false
+        },
+        {
+          "name": "owner",
+          "writable": false,
+          "signer": false,
+          "init": false,
+          "rest": true
         }
       ],
       "args": [
@@ -275,6 +282,13 @@
           "writable": true,
           "signer": true,
           "init": false
+        },
+        {
+          "name": "owner",
+          "writable": false,
+          "signer": false,
+          "init": false,
+          "rest": true
         }
       ],
       "args": [

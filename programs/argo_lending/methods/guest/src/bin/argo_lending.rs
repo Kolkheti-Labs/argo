@@ -91,12 +91,13 @@ mod argo_lending {
         #[account(mut)] loan_vault: AccountWithMetadata,
         #[account(mut, signer)] payer_holding: AccountWithMetadata,
         clock: AccountWithMetadata,
+        owner: Vec<AccountWithMetadata>,
         assets: u128,
         shares: u128,
         on_behalf: AccountId,
     ) -> SpelResult {
         let (posts, calls) = argo_lending_program::supply(
-            market, position, loan_vault, payer_holding, clock, assets, shares, on_behalf, ctx.self_program_id,
+            market, position, loan_vault, payer_holding, clock, owner, assets, shares, on_behalf, ctx.self_program_id,
         );
         Ok(spel_framework::SpelOutput::execute(posts, calls))
     }
@@ -136,11 +137,12 @@ mod argo_lending {
         #[account(mut)] position: AccountWithMetadata,
         #[account(mut)] collateral_vault: AccountWithMetadata,
         #[account(mut, signer)] payer_holding: AccountWithMetadata,
+        owner: Vec<AccountWithMetadata>,
         assets: u128,
         on_behalf: AccountId,
     ) -> SpelResult {
         let (posts, calls) = argo_lending_program::supply_collateral(
-            market, position, collateral_vault, payer_holding, assets, on_behalf, ctx.self_program_id,
+            market, position, collateral_vault, payer_holding, owner, assets, on_behalf, ctx.self_program_id,
         );
         Ok(spel_framework::SpelOutput::execute(posts, calls))
     }

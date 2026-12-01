@@ -193,6 +193,7 @@ dependencies = [
  "borsh",
  "lee",
  "lee_core",
+ "risc0-zkvm",
 ]
 
 [[package]]

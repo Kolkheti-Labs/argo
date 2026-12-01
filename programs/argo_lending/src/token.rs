@@ -23,7 +23,8 @@ pub fn assert_fungible_definition(definition: &AccountWithMetadata) {
 }
 
 /// Assert `holding` is a fungible holding of `definition_id` owned by the pinned
-/// token program. Used for vaults, so a vault is never mistaken for another token.
+/// token program. Used for vaults and user holdings (payer, receiver and the
+/// market creator's), so none of them is ever mistaken for another token.
 pub fn assert_holding_of(holding: &AccountWithMetadata, definition_id: &AccountId) {
     assert_eq!(
         holding.account.program_owner, TOKEN_PROGRAM_ID,
@@ -59,7 +60,10 @@ pub fn initialize_vault(
 }
 
 /// The state a vault holds right after `initialize_vault`, so a later chained
-/// call in the same transaction can name it as its pre-state.
+/// call in the same transaction can name it as its pre-state. It mirrors what
+/// lez-programs v2.0.1's `InitializeAccount` leaves behind (fungible, balance 0,
+/// everything else default); if the token pin moves, re-check it, or the
+/// dead-deposit transfer in `create_market` fails as its third leg.
 #[must_use]
 pub fn initialized_vault(vault_id: AccountId, definition_id: AccountId) -> AccountWithMetadata {
     let holding = TokenHolding::Fungible {

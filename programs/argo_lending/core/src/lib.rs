@@ -38,7 +38,8 @@ pub enum Instruction {
         oracle: OracleDescriptor,
     },
     /// Accounts: `market`, `position`, `loan_vault`, `payer_holding`
-    /// (authorised), `clock`.
+    /// (authorised), `clock`, then `on_behalf`'s own account only when it is
+    /// not the payer (it must be program-owned, D17).
     Supply {
         assets: u128,
         shares: u128,
@@ -52,7 +53,8 @@ pub enum Instruction {
         on_behalf: AccountId,
     },
     /// Accounts: `market`, `position`, `collateral_vault`, `payer_holding`
-    /// (authorised).
+    /// (authorised), then `on_behalf`'s own account only when it is not the
+    /// payer (it must be program-owned, D17).
     SupplyCollateral { assets: u128, on_behalf: AccountId },
     /// Accounts: `market`, `position`, `collateral_vault`,
     /// `receiver_holding`, `caller` (authorised, `== on_behalf` in M1),
@@ -159,9 +161,9 @@ pub struct Position {
 
 /// The only account that may sign `Initialize` and become admin (D14). The
 /// image is immutable, so this is fixed at build time. M1 value: the id of the
-/// public test key `[1; 32]` used by the tests and the localnet harness. It must
-/// be replaced with a real key (or the RFP-001 nominate/accept flow, M2)
-/// before any public deployment.
+/// public test key `[1; 32]` used by the tests and the localnet harness. A real
+/// key replaces it before any public deployment; RFP-001 nominate/accept (M2)
+/// moves the admin later but cannot remove this check on 0.2.4 (D14).
 pub const ADMIN_GENESIS: AccountId = AccountId::new([
     148, 179, 206, 253, 199, 51, 82, 86, 232, 2, 152, 122, 80, 243, 54, 207, 237, 112, 83, 153, 44,
     59, 204, 49, 128, 84, 160, 227, 216, 149, 97, 102,
