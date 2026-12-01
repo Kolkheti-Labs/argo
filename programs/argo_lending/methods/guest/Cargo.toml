@@ -8,6 +8,10 @@ edition = "2021"
 [profile.release]
 debug = 0
 strip = "symbols"
+# Panic on arithmetic overflow anywhere in the guest, the dispatcher and its
+# dependencies included; clippy's `arithmetic_side_effects` covers only Argo's
+# workspace crates (decisions.md D18).
+overflow-checks = true
 
 [[bin]]
 name = "argo_lending"
