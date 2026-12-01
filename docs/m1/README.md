@@ -1,7 +1,7 @@
 # M1: core market primitives
 
-Submitted for acceptance on [logos-co/rfp issue 171](https://github.com/logos-co/rfp/issues/171). The
-submission names the exact commit to review.
+Acceptance is tracked on [logos-co/rfp issue 171](https://github.com/logos-co/rfp/issues/171). When M1 is
+submitted there, the submission names the exact commit to review.
 
 M1 is Argo's lending program on LEZ v0.2.4: one program that holds every market, permissionless market
 creation, and the six core operations (`supply`, `withdraw`, `supply_collateral`, `withdraw_collateral`,
@@ -31,13 +31,17 @@ CI runs all of this on every push to `m1` (`.github/workflows/argo-ci.yml`):
 - Lint: `cargo fmt --check`, and clippy with `-D warnings`.
 - Host unit tests for `argo_core`, `irm_core`, `argo_lending_core` and `argo_lending_program`.
 - The Argo guest built for riscv32 from the committed lockfiles, and the IDL in `idl/` regenerated and compared.
-- 37 in-process tests (`programs/argo_lending/integration_tests/tests/m1_core.rs`) that run the Argo guest and
-  the pinned v2.0.1 token in LEZ v0.2.4's state machine.
+- 41 in-process tests (`programs/argo_lending/integration_tests/tests/m1_core.rs`) that run the Argo guest and
+  the pinned v2.0.1 token in LEZ v0.2.4's state machine. One of them, `compute_table`, measures the cycles and
+  transaction size of `create_market` and each operation ([`compute.md`](compute.md)).
 - The sequencer run, `./harness/localnet.sh e2e`. It boots a standalone LEZ v0.2.4 sequencer, deploys the token,
   `twap_oracle` and Argo, creates two tokens and a price feed, and runs all six operations, checking token balances
   and Market and Position accounting. An over-LLTV borrow and an unhealthy collateral withdrawal must not
   land, and the market must be unchanged after each rejection. It ends by printing `ARGO M1 E2E GREEN`.
 - The five M0 spikes, which still pass.
+
+The sequencer run (`./harness/localnet.sh e2e`) also passes with `RISC0_DEV_MODE=0`, in the same time. LEZ v0.2.4 executes public transactions
+without proving them, so the mode does not change what M1 does ([`compute.md`](compute.md)).
 
 The commands to run any of these locally are in the [repo README](../../README.md#running).
 
@@ -54,6 +58,9 @@ Each point, with its reason and source, is in [`decisions.md`](decisions.md). In
 - Every handler refuses inputs the runtime cannot check, so callers and the admin must be program-owned
   accounts (D15).
 - Morpho's callbacks are not implemented (D16).
+- `supply` and `supply_collateral` refuse a plain key as `on_behalf`: on 0.2.4 it could never act on its
+  position (D17).
+- The guest is built with `overflow-checks` (D18).
 
 ## Known limits
 
@@ -63,15 +70,20 @@ Each point, with its reason and source, is in [`decisions.md`](decisions.md). In
   ([logos-co/ecosystem issue 251](https://github.com/logos-co/ecosystem/issues/251)).
 - Interest is 0 until M2. Liquidation and flash loans are M3. Real oracle feeds and per-feed maximum ages are M4.
 - Until M3 adds managers (F17), only a position's owner can withdraw, borrow or withdraw collateral, and that owner
-  must be a program-owned account (D15).
+  must be a program-owned account (D15, D17).
+- One account holds one token and a transaction cannot list an account twice, so on 0.2.4 a lender uses two
+  holdings and a borrower three ([`decisions.md`](decisions.md#still-open)). We expect fewer on 0.4, depending on the
+  0.4 token program.
 - RFP-008 F11 asks for LLTV removal; M1 can only enable an LLTV. Admin scope is M2.
 
 ## Notes for M4
 
-Neither of these blocks M1.
+None of these blocks M1.
 
 1. [`decisions.md`](decisions.md#d5-and-f11-why-the-core-checks-staleness-and-how-to-choose-max_age_ms) gives our
    rule for choosing the maximum price age, `max_age_ms`, against the F11 stranded-collateral risk. We set per-feed
    defaults in M4, once we know how often each testnet price feed updates.
 2. A TWAP feed gets a fresh timestamp on every publish, so the maximum-age check cannot see that the source behind
    the TWAP has stopped. It could if the price account carried the source's observation time.
+3. Very cheap collateral: Q64.64 rounds a tiny price coarsely. We propose a price floor at market creation; the
+   value is open ([`decisions.md`](decisions.md#for-m4), item 3).

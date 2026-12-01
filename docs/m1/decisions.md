@@ -9,13 +9,22 @@ library needs it).
 
 ## For M4
 
-Neither of these blocks M1.
+None of these blocks M1.
 
 1. Per-feed `max_age_ms` defaults. The rule for choosing the value is
    [below](#d5-and-f11-why-the-core-checks-staleness-and-how-to-choose-max_age_ms) (D5). The values depend on how
    often each testnet price feed updates.
 2. TWAP feeds. The maximum-age check would also work for them if a price account carried its source's observation
    time (see "What the bound measures" below).
+3. Price precision (proposed). Q64.64 quantises a very small raw price coarsely (D3): the health check's relative
+   error is about 1 / (raw price in 2⁻⁶⁴ units). For an 18-decimal collateral against a 6-decimal stablecoin that is
+   0.0005% at $0.01 per token, 0.05% at $0.0001, 0.54% at $0.00001 and 5.4% at $0.000001. With the two producers we
+   know of the error lowers the price (`twap_oracle` floors its encoding; Kanon's current design divides down), and
+   Argo rounds collateral value down, so it costs the borrower borrowing power (and, from M3, extra collateral
+   seized) rather than letting a borrow pass LLTV. Proposed: `create_market` requires a fresh price above a floor,
+   since a market cannot be changed later, plus a client and monitor warning when a live price drifts under it. A
+   proposed default floor of 10,000 units keeps the error under 0.01% but refuses tokens below about $0.00054 in that
+   example; the value is open to Logos's view, and set in M4 when real feeds are wired.
 
 ## Summary
 
@@ -38,6 +47,8 @@ Neither of these blocks M1.
 | [D14](#d14-initial-admin) | Initial admin | first signer of `initialize` | a fixed admin id in the build; M1 uses a public test key | M1 design check; M1 review |
 | [D15](#d15-inputs-the-runtime-cannot-check) | Inputs the runtime cannot check | not specified | refused; callers and the admin must be program-owned | M1 review |
 | [D16](#d16-morpho-callbacks) | Morpho callbacks | open question (§7 item 9) | not implemented | spec §7 item 9 |
+| [D17](#d17-who-a-position-can-be-opened-for) | Who a position can be opened for | any `onBehalf` | the payer, or a program-owned account passed with the transaction | asked by Logos (sasha); design ours, M1 review |
+| [D18](#d18-overflow-checks-in-the-guest) | Overflow checks in the guest | `overflow-checks = true` (§7 item 12) | adopted | Logos (sasha), M1 review |
 
 ## Details
 
@@ -51,6 +62,15 @@ extra `authority` field, so the builtin decoder rejects its definitions). The M0
 
 Source: lez-programs `DEPLOYMENTS.md` on `main` (testnet-legacy, "built from tag v2.0.1"); testnet-legacy faucet
 tokens are owned by `14b3bc6c`, not the builtin.
+
+Why one pinned id (spec §2): Argo authorises token calls for its vaults, so a token program id taken from an input
+would let a hostile token program act on a market's vaults with Argo's authority. A different token program
+therefore needs a new Argo build. Existing markets keep working with their token, and markets do not migrate (F2).
+Taking the id from market parameters would be safe only as an admin-enabled set (like IRMs), and only for programs
+with the same account layout, because Argo decodes the holdings; we found no LEZ token interface standard. On LEZ 0.4
+a program is addressed by its deployment header, and a mutable deployment can be upgraded under the same id. Whether
+the 0.4 port can take an admin-enabled set of token programs depends on two open questions for Logos: will the 0.4
+token program be deployed immutable, and is a stable token interface planned?
 
 ### D2. Oracle parameter
 
@@ -170,7 +190,20 @@ M1: `create_market` takes `DEAD_DEPOSIT` (1_000) raw loan units from the creator
 supply shares to `Position(market, dead_owner(market))`, where `dead_owner = SHA-256("argo/dead-owner" ‖ market_id)`:
 an id no key and no program can authorise, so nobody can withdraw it. The creator pays.
 
-Source: proposal §3 ("a small dead deposit at market creation").
+Why a dead deposit as well as virtual shares: virtual shares already protect an empty market
+(`argo_core` test `empty_market_first_deposit_is_not_100_percent`). Morpho recommends a dead deposit on top of them
+against inflation attacks, and its shares can never be withdrawn, so a market never returns to empty. In M1, where
+accounting is not balance-based and interest is 0, it is defence in depth.
+
+Why 1_000 raw units whatever the decimals: on an empty market they mint 1_000 × `VIRTUAL_SHARES` (1e6) = 1e9 shares
+(`argo_core/src/shares.rs`), the amount Morpho's market dead-deposit tutorial prescribes, "exactly 1e9 shares
+regardless of the asset's decimals", because shares scale by a fixed `VIRTUAL_SHARES`, not by decimals
+([Morpho docs](https://docs.morpho.org/curate/tutorials-market-v1/dead-deposit/)). In Morpho it is a separate step
+after creation; Argo makes it inside `create_market`, so it is always the first deposit. The v2.0.1 token definition
+has no decimals field, so it could not be scaled anyway. It costs the creator 1_000 of the token's smallest units:
+negligible at 6 to 18 decimals, 10 whole units at 2 decimals and 1_000 at 0.
+
+Source: proposal §3 ("a small dead deposit at market creation"); Morpho's dead-deposit tutorial.
 
 ### D12. Same token
 
@@ -195,11 +228,22 @@ Source: M0 spec §5.
 M0 spec: the first signer of `initialize`.
 
 M1: `initialize` accepts only `ADMIN_GENESIS`, a constant in the image (deployment has no signer, so otherwise anyone
-could initialise first). M1 uses the public test key `[1; 32]`; a real key or RFP-001 nominate/accept (M2) replaces
-it before any public deployment. A fresh admin account is claimed by Argo (as M0 did) so it stays checkable; a
+could initialise first). M1 uses the public test key `[1; 32]`; a real key replaces it before any public
+deployment. A fresh admin account is claimed by Argo (as M0 did) so it stays checkable; a
 program-owned admin account is left alone; an unowned account that has already signed anything is refused (it can
 never be claimed or checked). So the real admin key must either sign nothing before `initialize` or already be
 program-owned.
+
+M2's RFP-001 nominate/accept moves the admin after `initialize`, but on 0.2.4 it cannot replace the constant: a
+deployment has no signer, so the image itself must say who may initialise. A public deployment on 0.2.4 therefore
+needs a build whose source differs from the tested one in this constant.
+
+On LEZ 0.4 we expect to drop it. A deployment's header is an account its deployer must authorise ("CreateHeader target
+must be an authorized account", v0.4.1 `lee/program_loader/src/lib.rs:260-263`), so initialisation can require the
+header's authorisation and take the admin as an argument. lez-programs' stablecoin does this on LEZ v0.2.5-rc2,
+which already has headers (PR #470, on `main`); its 0.4 port is still pending (PR #494), so we will confirm this in
+our port. On 0.4 the program id is the header address, not the image, so no source change would separate the tested
+and audited commit from the deployed build.
 
 Source: M1 design check; M1 review.
 
@@ -212,7 +256,18 @@ generated `main` (rev 1ef0500) drops such inputs from the output, and LEZ v0.2.4
 the pre-states a program outputs (`lee/state_machine/src/validated_state_diff/mod.rs:143-173`), so a calling program
 could forge them with any content and any `is_authorized`. Consequences: a position owner acting in person (`caller`)
 must be a program-owned account, such as a token holding; the admin must be program-owned after `initialize`; payer
-and receiver holdings must be holdings of the market's token owned by the pinned token program.
+and receiver holdings must be holdings of the market's token owned by the pinned token program; and a plain key
+cannot be given a position (D17).
+
+Status: a workaround for LEZ v0.2.4 with SPEL rev 1ef0500, not the model we want.
+
+- SPEL v0.7.0, Argo's M2 bump, still omits these inputs from the output (`spel-framework-macros/src/lib.rs:399-425`
+  at tag `v0.7.0`), so D15 still applies to Argo after that bump.
+- On 0.4 the executor loads each actor's state itself and rejects a transition whose input differs (v0.4.1
+  `lee/state_machine/core/src/execution_state.rs:1417-1452`), and accounts have no owner, so we expect D15 to go in
+  the 0.4 port.
+- Re-check rule: on every SPEL or LEZ bump, D15 is re-derived from the new source, not carried over on trust. The
+  `forged_input_tests` call the handlers directly, so they would still pass if SPEL's `main` changed (adp's review).
 
 Source: M1 review (forged-caller theft path through a wrapper program).
 
@@ -224,6 +279,39 @@ M1: not implemented. There is no `onMorphoSupply` / `onMorphoRepay` / `onMorphoS
 callback. A liquidator or repayer holds the loan tokens up front.
 
 Source: spec §7 item 9.
+
+### D17. Who a position can be opened for
+
+M0 spec: `supply` and `supply_collateral` take any `onBehalf` (Morpho).
+
+M1: `supply` and `supply_collateral` refuse a plain key (an account no program owns) as `on_behalf`, the owner that
+on 0.2.4 can never act on its position. `on_behalf` must be the payer (a holding of the pinned token program), or its
+own account must be passed as the last input and be program-owned, the rule every `caller` already follows (D15). A
+plain key is refused even while it is fresh: once it signs a transaction that leaves it unowned, it can never be
+claimed (LEZ v0.2.4 rule 7, `lee/state_machine/core/src/program/mod.rs:730-738`), and a position it owned would be
+locked until F17 (M3). To supply for such a key, make it a token holding first. Holdings, and PDAs their program has
+already claimed (a bundler's or a vault's state account), still qualify; an unclaimed PDA is refused until its
+program claims it. An id nobody can act for that is program-owned (one of Argo's own accounts, say) is not detected,
+as in Morpho.
+
+Source: Logos (sasha), M1 review question on deposits locked under an owner that can never act. On 0.4 we expect any
+key to be able to act (D15) and plan to return to Morpho's semantics there.
+
+### D18. Overflow checks in the guest
+
+M0 spec: §7 item 12 proposed `overflow-checks = true` in the guest release profile. M1 first relied on clippy's
+`arithmetic_side_effects = "deny"` alone.
+
+M1: the guest's release profile sets `overflow-checks = true`, so an arithmetic overflow anywhere in the guest, the
+dispatcher crate and dependencies included, panics instead of wrapping. The guest is its own workspace, so its
+`[profile.release]` applies: risc0-build 3.0.5 runs `cargo build --release` on it after clearing every inherited
+`CARGO*` variable, and the `CARGO_ENCODED_RUSTFLAGS` it sets carry no overflow setting, so nothing overrides the
+profile (the image id changed when the line was added). The clippy lint stays for Argo's workspace crates, where
+`argo_core::math` wraps only explicitly (`wrapping_*`), so none of them relies on silent wrapping; with the checks on,
+the 41 in-process tests and the sequencer run (at `RISC0_DEV_MODE` 1 and 0) still pass. Cost per operation:
+[`compute.md`](compute.md).
+
+Source: Logos (sasha), M1 review.
 
 ## D5 and F11: why the core checks staleness, and how to choose `max_age_ms`
 
@@ -282,6 +370,26 @@ Concrete values per feed are set when M4 wires real feeds. In-process tests use 
 sequencer e2e uses a `twap_oracle` v2.0.1 price account. Logos (sasha) accepted the check and asked for this
 justification (D5). The rule for choosing the value is ours.
 
+A feed that never updates again. RFP-008 Reliability 1: "If a market's oracle feed becomes permanently unavailable,
+the program rejects only operations that depend on that feed (borrows, liquidations) for the affected market." That
+is what happens. Lenders can always withdraw the idle liquidity, and borrowers can always repay and then take their
+collateral back; borrowing, withdrawing collateral while in debt and (from M3) liquidation stop. The lent-out part
+comes back only as borrowers repay. Nothing forces them, though M2's rate model raises the rate while utilisation
+stays high. Debt that is never repaid is never liquidated either, so it is never written off (Reliability 2
+socialises bad debt only after a liquidation exhausts the collateral): the lenders still in the market carry it,
+while idle liquidity goes first come, first served, as in Morpho when an oracle reverts for good. D5 changes only
+when a feed counts as unavailable: one that stops updating does so after `max_age_ms`, instead of being trusted at a
+frozen price. Against F11: D5 is the kind of narrow per-market halt F11 asks to be justified. Without it a dead LEZ
+feed halts nothing, because a price account cannot revert, so the market would keep allowing borrows and (from M3)
+liquidations at a frozen price indefinitely. With it, a feed that never returns strands the collateral of borrowers
+who cannot repay, for good. We accept that cost because it stays inside one market: markets are isolated, lenders
+chose the price account and `max_age_ms` when they supplied (both are in the market id, D2), and the F16 risk
+monitor tracks oracle feed status so lenders can leave while idle liquidity lasts. The two feed types fail
+differently. A `twap_oracle` v2.0.1 feed can be kept fresh by anyone (`PublishPrice` and
+`RecordTick` take no signer), so it does not die but can look fresh after its source has stopped (above). On Kanon's
+current design (branch `m5-preview`, ADR-0032: "Submission is permissionless") anyone can submit a RedStone price,
+but the feed stops for good if RedStone stops signing that asset.
+
 ## Not implemented from the M0 spec
 
 - §3 "Credited holdings must exist" allowed a receiver to be an authorised default account as well as a holding
@@ -291,20 +399,57 @@ justification (D5). The rule for choosing the value is ours.
 - §7 item 2 (check "any confidence field" on `borrow` and on `withdraw_collateral` with debt): not implemented; `confidence_interval` is decoded but not
   checked. Whether and how to use it is decided per feed in M4.
 - §7 item 11 (stop claiming the admin's account): not adopted; see D14.
-- §7 item 12 (`overflow-checks = true` in the guest release profile): not adopted. Clippy's
-  `arithmetic_side_effects = "deny"` (root `Cargo.toml`) rejects unchecked arithmetic in Argo's workspace
-  crates, apart from documented exemptions: in non-test code, `argo_core::math`'s widening multiply and long
-  division and the const seed padding in `argo_lending_core` (and the same padding in the M0 spike crate); test
-  modules are exempt too. CI runs clippy with `-D warnings`. It does not cover
-  dependencies or the guest dispatcher crate, which `overflow-checks` would. The item's `min_seized` /
-  `max_repaid` bounds belong to liquidation (M3). Its per-operation rounding table was not added to spec §5; the
-  directions are in `ops.rs` and `argo_core::health`, and traceability rows F4 to F7 cite the tests.
+- §7 item 12: `overflow-checks` itself has been adopted since the M1 review (D18); what is not implemented is
+  listed below. Clippy's `arithmetic_side_effects = "deny"` (root
+  `Cargo.toml`) still rejects unchecked arithmetic in Argo's workspace crates, apart from documented exemptions: in
+  non-test code, `argo_core::math`'s widening multiply and long division and the const seed padding in
+  `argo_lending_core` (and the same padding in the M0 spike crate); test modules are exempt too. CI runs clippy with
+  `-D warnings`. The item's `min_seized` / `max_repaid` bounds belong to liquidation (M3). Its per-operation
+  rounding table was not added to spec §5; the directions are in `ops.rs` and `argo_core::health`, and traceability
+  rows F4 to F7 cite the tests.
+
+## On LEZ 0.4
+
+LEZ v0.4.0 was tagged on 2026-11-27 and v0.4.1 on 11-30. M1 stays on 0.2.4, as Logos directed (logos-co/ecosystem
+issue 251). From reading v0.4.1 and SPEL v0.8.0 (no 0.4 Argo exists yet, so these are expectations to confirm in the
+port):
+
+- D15 and D17 go: the executor checks every input, and accounts have no owner.
+- D8 and D13: `CLOCK_01` goes. Time comes from a `ReadTimestamp` message to the clock program, checking that the
+  reply came from it (or from a validity window).
+- Account authorisation. On 0.2.4 a signature marks an account authorised for the whole call chain, and Argo's PDA
+  seeds authorise its vaults. On 0.4 a signature authorises only the transaction's root call, and a program passes
+  authority on only by attaching grants it holds (or PDA seeds) to each message (v0.4.1
+  `lee/state_machine/core/src/execution_state.rs`, `root_grants` and `attach`). Ownership and claims go too: each
+  program keeps its own state on an account. So Argo's caller checks, vault legs, program shell and dispatcher are
+  rewritten, and SPEL v0.8.0 retires the generated `main` and `#[lez_program]`.
+- D1: the adapter is re-targeted at the 0.4 token program (lez-programs PR #494, open), its calls become messages and
+  its types are copied again (the 0.4 token definition still has no decimals). The pin becomes that program's header
+  address, which fixes its code only if that deployment is immutable (D1's question to Logos). If Logos confirms an
+  immutable 0.4 token program and a stable token interface, the port adds an admin-enabled set of token programs
+  (like IRMs); until then the id stays pinned.
+- D14: initialisation is gated on the deployment header, and the compiled-in admin goes.
+- F2: deploy with `immutable: true`.
+- Budget: two meters per transaction, which are also the per-block budgets: execution gas in user cycles
+  (`MAX_GAS_EXEC` = 10M) and storage gas, the transaction's size in bytes (`MAX_GAS_STOR` = 1M)
+  ([`compute.md`](compute.md)).
+
+What carries over: `argo_core`, the market id and oracle descriptor, the oracle checks, the decisions not tied to
+the runtime, and the test scenarios.
 
 ## Still open
 
 - `on_behalf` must equal the signing `caller` for withdraw, borrow and withdraw_collateral; manager authorisation
-  (F17) is M3. A position whose owner is not a program-owned account (for example a plain key that is not a token
-  holding; a key that has already signed while unowned can never become one, D14) can be supplied to, but its
-  owner cannot withdraw, borrow or withdraw collateral until M3.
+  (F17) is M3. Since D17, a plain key cannot be given a position, so the deposit trap this item used to describe is
+  gone; an id nobody acts for is, as in Morpho, the depositor's mistake.
+- Accounts per user. One account holds one token, and a transaction cannot list an account twice, so on 0.2.4 a
+  lender uses two holdings of the loan token (one pays and owns the position, one receives withdrawals) and a
+  borrower three (a collateral holding that owns the position, a second one that receives withdrawn collateral, and
+  a loan-token holding that receives the borrow and repays). D15 adds that the owner must be program-owned, such as
+  a holding. The CLI and GUI (M5, M6) create and track them, each its own key. Privacy 4's single-use ephemeral
+  account can open a position but cannot act on it again, so M5 decides who owns a private user's position (a
+  separate program-owned owner account, or F17 signature authorisation) and the privacy doc records it. On 0.4,
+  where D15 goes and accounts carry per-program state, we expect fewer accounts; how many depends on the 0.4 token
+  program (lez-programs PR #494).
 - RFP-008 F11 asks for an LLTV *removal* function on testnet; M1 has `enable_lltv` only (admin scope is M2).
 - TWAP feeds and staleness: see "What the bound measures" above; this is for M4.
