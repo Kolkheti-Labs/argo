@@ -80,6 +80,8 @@ RISC0_DEV_MODE=1 cargo test --locked --release -p argo_integration_tests   # M1 
 ./harness/localnet.sh e2e                             # M1 done gate: all six operations on a local sequencer
 ./spikes/run.sh all                                   # all five spikes, each printing a VERDICT line
 ./harness/gen-idl.sh                                  # regenerate idl/ (CI fails if it drifts)
+cargo deny --locked --config deny.toml check         # advisories, licences, sources (cargo-deny 0.20.2; add
+                                                      # --manifest-path <guest>/Cargo.toml for each guest workspace)
 ./harness/clean-host.sh <repo-url-or-bundle> <empty-dir> <commit>   # the same from empty toolchain homes
 ```
 

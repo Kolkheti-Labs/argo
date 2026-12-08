@@ -39,6 +39,27 @@ jobs:
       - name: clippy (guests are linted through their host crates; RISC0_SKIP_BUILD skips the guest build here)
         run: RISC0_SKIP_BUILD=1 cargo clippy --locked --workspace --all-targets -- -D warnings
 
+  # Advisories, licences, bans and sources for all three Cargo workspaces, one
+  # config (deny.toml). The RustSec database is fetched at run time, so an
+  # advisory published later can fail a rerun of the same commit.
+  deny:
+    needs: ci-image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: ${{ needs.ci-image.outputs.image }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: cargo deny, root workspace
+        run: cargo deny --locked --config deny.toml check
+      - name: cargo deny, Argo guest workspace
+        run: cargo deny --locked --config deny.toml --manifest-path programs/argo_lending/methods/guest/Cargo.toml check
+      - name: cargo deny, spike guest workspace
+        run: cargo deny --locked --config deny.toml --manifest-path spikes/vault/methods/guest/Cargo.toml check
+
   unit:
     needs: ci-image
     runs-on: ubuntu-latest

@@ -29,6 +29,9 @@ Deliverable wording is from issue 171.
 CI runs all of this on every push to `m1` (`.github/workflows/argo-ci.yml`):
 
 - Lint: `cargo fmt --check`, and clippy with `-D warnings`.
+- Dependencies: `cargo deny check` (security advisories, licences, banned crates and allowed sources) on the root
+  workspace and on both guest workspaces, configured in [`deny.toml`](../../deny.toml). The advisory database is
+  fetched when the job runs, so a later advisory can fail a rerun of the same commit.
 - Host unit tests for `argo_core`, `irm_core`, `argo_lending_core` and `argo_lending_program`.
 - The Argo guest built for riscv32 from the committed lockfiles, and the IDL in `idl/` regenerated and compared.
 - 41 in-process tests (`programs/argo_lending/integration_tests/tests/m1_core.rs`) that run the Argo guest and
