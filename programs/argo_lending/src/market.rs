@@ -73,7 +73,7 @@ pub fn create_market(
         oracle_digest(&oracle),
         "oracle param is not the descriptor's digest"
     );
-    // The feed must exist and quote this pair (D7).
+    // The feed must exist, quote this pair and carry the descriptor's source (D2, D7).
     check_price_account(&price_account, &oracle, &params);
 
     assert_eq!(

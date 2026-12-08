@@ -31,7 +31,7 @@ None of these blocks M1.
 | # | Topic | M0 spec | M1 | Source |
 | --- | --- | --- | --- | --- |
 | [D1](#d1-token-program) | Token program | v0.2.4 builtin token | lez-programs v2.0.1 token, pinned in one adapter module | lez-programs `DEPLOYMENTS.md` |
-| [D2](#d2-oracle-parameter) | Oracle parameter | a program id | a digest of the oracle program, price account and `max_age_ms` | Logos (sasha) |
+| [D2](#d2-oracle-parameter) | Oracle parameter | a program id | a digest of the oracle program, price account, price source (`source_id`) and `max_age_ms` | Logos (sasha) |
 | [D3](#d3-price-encoding) | Price encoding | `U256`, scale 1e36 | `u128` Q64.64, raw loan units per raw collateral unit | Logos (sasha); stablecoin README §4.5 |
 | [D4](#d4-pair-binding) | Pair binding | not specified | the price account's pair must be the market's two tokens | stablecoin README §4.5 |
 | [D5](#d5-staleness) | Staleness | none in core | core rejects a zero price, and a price older than `max_age_ms` (1 minute to 1 day) | Logos (sasha) |
@@ -77,11 +77,30 @@ token program be deployed immutable, and is a stable token interface planned?
 M0 spec: `MarketParams.oracle` is a `ProgramId`.
 
 M1: a 32-byte digest `SHA-256("argo/oracle/v1" ‖ borsh(OracleDescriptor))`, where
-`OracleDescriptor = { version: u8, oracle_program: ProgramId, price_account: AccountId, max_age_ms: u64 }`. The
-descriptor is stored in Market. The market-id preimage stays 158 bytes. `oracle_program` may not be the default
-(unowned) program id.
+`OracleDescriptor = { version: u8, oracle_program: ProgramId, price_account: AccountId, source_id: AccountId,
+max_age_ms: u64 }`. The descriptor is stored in Market. The market-id preimage stays 158 bytes. `oracle_program` may
+not be the default (unowned) program id.
 
-Source: Logos (sasha) accepted `hash(program id, price account id, maxAge)` with the GUI showing the inputs.
+Who writes the price. The descriptor names it in two ways:
+
+- `oracle_program` is the program that must own the price account. On LEZ v0.2.4 only an account's owner can change
+  its data once it is initialised (rule 6 of `validate_execution`, `lee/state_machine/core/src/program/mod.rs`), so
+  this is the program that writes the price.
+- `source_id` is the source the price account says populated it (RFP-019's `OraclePriceAccount.source_id`).
+  `create_market` and every price read refuse a price account whose `source_id` is not the descriptor's.
+
+Both producers we know of set `source_id` once and never change it:
+
+- `twap_oracle` v2.0.1 writes the price source's account id in `CreateOraclePriceAccount`; `PublishPrice` changes only
+  the price and the timestamp.
+- Kanon writes the constant `RedStone` and refuses to overwrite it (Kanon ADR 22).
+
+A producer that did change it would make the market refuse its prices. That is the same per-market halt as a stale
+feed ([D5 and F11](#d5-and-f11-why-the-core-checks-staleness-and-how-to-choose-max_age_ms)).
+
+Source: Logos (sasha) accepted `hash(program id, price account id, maxAge)` with the GUI showing the inputs. In the M1
+review (December 2026) sasha pointed out that the descriptor did not name who writes the price. We added
+`source_id` then. Nothing was deployed, so descriptor version 1 has these five fields.
 
 ### D3. Price encoding
 
@@ -135,11 +154,11 @@ Source: our call, found in M1 review. Logos (sasha) agreed to keep it.
 
 M0 spec: §7 item 2 checks the price account's id, owner and "a layout tag".
 
-M1: `OraclePriceAccount` has no layout tag; the id, owner, decode and pair checks (D4) stand in for it. Decode with
-`BorshDeserialize::deserialize(&mut slice)`, ignoring trailing bytes, so a field appended later under RFP-019's
-append-friendly standard does not break markets that exist. A deployed core's code cannot change and it accepts only
-descriptor `version` 1, so reading a new field needs a new build of Argo, deployed under a new program id; markets on
-the deployed core never start reading it.
+M1: `OraclePriceAccount` has no layout tag; the id, owner, decode, pair (D4) and source (D2) checks stand in for it.
+Decode with `BorshDeserialize::deserialize(&mut slice)`, ignoring trailing bytes, so a field appended later under
+RFP-019's append-friendly standard does not break markets that exist. A deployed core's code cannot change and it
+accepts only descriptor `version` 1, so reading a new field needs a new build of Argo, deployed under a new program
+id; markets on the deployed core never start reading it.
 
 Source: Logos (sasha): existing markets keep what they committed to; RFP-019 append-friendly evolution.
 
@@ -147,7 +166,8 @@ Source: Logos (sasha): existing markets keep what they committed to; RFP-019 app
 
 M0 spec: not specified.
 
-M1: `create_market` requires the price account to exist, be owned by `oracle_program` and decode with the right pair.
+M1: `create_market` requires the price account to exist, be owned by `oracle_program`, decode with the right pair
+and carry the descriptor's `source_id`.
 An immutable market bound to a missing feed cannot be repaired.
 
 Source: our call. The stablecoin allows a feed that does not exist yet because its admin can rotate it; Argo has no
@@ -383,8 +403,8 @@ frozen price. Against F11: D5 is the kind of narrow per-market halt F11 asks to 
 feed halts nothing, because a price account cannot revert, so the market would keep allowing borrows and (from M3)
 liquidations at a frozen price indefinitely. With it, a feed that never returns strands the collateral of borrowers
 who cannot repay, for good. We accept that cost because it stays inside one market: markets are isolated, lenders
-chose the price account and `max_age_ms` when they supplied (both are in the market id, D2), and the F16 risk
-monitor tracks oracle feed status so lenders can leave while idle liquidity lasts. The two feed types fail
+chose the price account, its source and `max_age_ms` when they supplied (all are in the market id, D2), and the F16
+risk monitor tracks oracle feed status so lenders can leave while idle liquidity lasts. The two feed types fail
 differently. A `twap_oracle` v2.0.1 feed can be kept fresh by anyone (`PublishPrice` and
 `RecordTick` take no signer), so it does not die but can look fresh after its source has stopped (above). On Kanon's
 current design (branch `m5-preview`, ADR-0032: "Submission is permissionless") anyone can submit a RedStone price,

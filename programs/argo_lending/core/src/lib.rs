@@ -108,17 +108,22 @@ pub struct MarketParams {
 }
 
 /// What a market's `oracle` parameter commits to (D2). Shown in full by the GUI
-/// and CLI so a lender can see which feed and staleness bound a market uses.
+/// and CLI so a lender can see who writes the price, which feed and which
+/// staleness bound a market uses.
 #[derive(
     Serialize, Deserialize, BorshSerialize, BorshDeserialize, Debug, Clone, Copy, PartialEq, Eq,
 )]
 pub struct OracleDescriptor {
     /// Descriptor format version; `ORACLE_DESCRIPTOR_VERSION` in M1.
     pub version: u8,
-    /// Program that must own the price account.
+    /// Program that must own the price account. On LEZ v0.2.4 only the owner
+    /// can change an account's data, so this is the program that writes the price.
     pub oracle_program: ProgramId,
     /// The exact `OraclePriceAccount` the market reads.
     pub price_account: AccountId,
+    /// The `source_id` the price account must carry: the source that populated
+    /// it (twap_oracle: the price source account; Kanon: the `RedStone` constant).
+    pub source_id: AccountId,
     /// Maximum price age in milliseconds, in `[MIN_MAX_AGE_MS, MAX_MAX_AGE_MS]` (D5).
     pub max_age_ms: u64,
 }
@@ -334,14 +339,19 @@ mod tests {
         assert_ne!(market_id(&p), base);
     }
 
-    #[test]
-    fn oracle_digest_binds_account_and_max_age() {
-        let d = OracleDescriptor {
+    fn test_descriptor() -> OracleDescriptor {
+        OracleDescriptor {
             version: ORACLE_DESCRIPTOR_VERSION,
             oracle_program: [7; 8],
             price_account: AccountId::new([8; 32]),
+            source_id: AccountId::new([5; 32]),
             max_age_ms: 60_000,
-        };
+        }
+    }
+
+    #[test]
+    fn oracle_digest_binds_account_and_max_age() {
+        let d = test_descriptor();
         let base = oracle_digest(&d);
         assert_ne!(
             oracle_digest(&OracleDescriptor {
@@ -364,6 +374,21 @@ mod tests {
             }),
             base
         );
+    }
+
+    /// D2: the price's source and the descriptor version are bound too.
+    #[test]
+    fn oracle_digest_binds_source_id_and_version() {
+        let d = test_descriptor();
+        let base = oracle_digest(&d);
+        assert_ne!(
+            oracle_digest(&OracleDescriptor {
+                source_id: AccountId::new([4; 32]),
+                ..d
+            }),
+            base
+        );
+        assert_ne!(oracle_digest(&OracleDescriptor { version: 2, ..d }), base);
     }
 
     #[test]

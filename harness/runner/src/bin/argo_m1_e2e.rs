@@ -294,10 +294,12 @@ async fn main() -> anyhow::Result<()> {
     .await?;
 
     // Market.
+    // twap_oracle writes the price source's account id as `source_id`.
     let oracle = OracleDescriptor {
         version: ORACLE_DESCRIPTOR_VERSION,
         oracle_program: twap_id,
         price_account,
+        source_id: id_of(&source_k),
         max_age_ms: MAX_AGE_MS,
     };
     let params = MarketParams {

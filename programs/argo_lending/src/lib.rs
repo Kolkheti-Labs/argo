@@ -212,7 +212,7 @@ fn read_price(
     p.price
 }
 
-/// Identity, owner and pair checks shared by `create_market` and price reads.
+/// Identity, owner, pair and source checks shared by `create_market` and price reads.
 fn check_price_account(
     price_account: &AccountWithMetadata,
     oracle: &OracleDescriptor,
@@ -235,6 +235,10 @@ fn check_price_account(
     assert_eq!(
         p.quote_asset, params.loan_token,
         "oracle quote is not the loan token"
+    );
+    assert_eq!(
+        p.source_id, oracle.source_id,
+        "oracle source is not the market's source"
     );
     p
 }

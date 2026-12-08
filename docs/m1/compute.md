@@ -1,6 +1,6 @@
 # M1 compute: cycles and transaction sizes
 
-Measured on LEZ v0.2.4, for `create_market` and the six operations, on hetzner2 (8 vCPU), 2026-12-01. These are
+Measured on LEZ v0.2.4, for `create_market` and the six operations, on hetzner2 (8 vCPU), 2026-12-08. These are
 measurements of the v0.2.4 build, not a prediction for LEZ 0.4. The guest embeds source paths in its panic
 messages (`docs/m0/riscv32-build.md`), so image ids and exact counts move slightly with the checkout directory.
 
@@ -22,17 +22,19 @@ RISC0_DEV_MODE=1 cargo test --locked --release -p argo_integration_tests --test 
 
 ## Results
 
-Guest built with `overflow-checks` (D18):
+Guest built with `overflow-checks` (D18), with `source_id` in the oracle descriptor (D2). Against the 2026-12-01
+measurement without `source_id`, the descriptor's extra 32 bytes, stored in Market, add 1.7% to 2.5% to Argo's own
+execution in the six operations and 3.2% in `create_market`, and 48 bytes to the `create_market` transaction.
 
 | Operation | Argo | Token legs | Transaction total | Largest execution, % of 32M | Transaction bytes |
 |---|---:|---|---:|---:|---:|
-| `create_market` | 968,149 | 106,569 + 106,479 + 132,972 | 1,314,169 | 2.88% | 848 |
-| `supply` | 557,880 | 132,972 | 690,852 | 1.66% | 404 |
-| `supply_collateral` | 501,747 | 133,092 | 634,839 | 1.49% | 356 |
-| `borrow` | 728,755 | 133,107 | 861,862 | 2.17% | 468 |
-| `repay` | 554,824 | 133,107 | 687,931 | 1.65% | 404 |
-| `withdraw_collateral` | 726,836 | 133,077 | 859,913 | 2.16% | 452 |
-| `withdraw` | 628,041 | 133,197 | 761,238 | 1.87% | 436 |
+| `create_market` | 999,059 | 106,584 + 106,584 + 132,987 | 1,345,214 | 2.97% | 896 |
+| `supply` | 569,886 | 132,987 | 702,873 | 1.69% | 404 |
+| `supply_collateral` | 514,308 | 133,197 | 647,505 | 1.53% | 356 |
+| `borrow` | 741,419 | 133,122 | 874,541 | 2.20% | 468 |
+| `repay` | 567,257 | 133,122 | 700,379 | 1.69% | 404 |
+| `withdraw_collateral` | 739,682 | 133,182 | 872,864 | 2.20% | 452 |
+| `withdraw` | 640,022 | 133,212 | 773,234 | 1.90% | 436 |
 
 - The token legs run the lez-programs v2.0.1 token. `create_market` makes two `InitializeAccount` calls and one
   `Transfer`; each operation makes one `Transfer`.
@@ -41,9 +43,10 @@ Guest built with `overflow-checks` (D18):
 
 ## Cost of `overflow-checks`
 
-Argo's own execution, on the same checkout. "Without" is the same code built before the profile change (comment edits
-aside). To reproduce it, set `overflow-checks = false` in `programs/argo_lending/methods/guest/Cargo.toml` and run the
-command above.
+Argo's own execution, on the same checkout, measured 2026-12-01, before `source_id` was added (D2), so compare the two
+columns with each other rather than with the table above. "Without" is the same code built before the profile change
+(comment edits aside). To reproduce it, set `overflow-checks = false` in
+`programs/argo_lending/methods/guest/Cargo.toml` and run the command above.
 
 | Operation | Without | With | Change |
 |---|---:|---:|---:|

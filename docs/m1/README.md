@@ -16,7 +16,7 @@ Deliverable wording is from issue 171.
 | # | Deliverable | Where |
 |---|---|---|
 | 1 | Immutable singleton | One program, `argo_lending`, holds every market. It has no upgrade, pause or market-edit instruction: once `create_market` has run, nothing writes that market's parameters. Apart from `initialize`, the only admin actions enable an LLTV or an IRM in Config. Tests: `m1_core::two_markets_are_isolated`, `admin_operations_are_admin_only`. |
-| 2 | Permissionless market creation (5-param id) | `create_market` in `programs/argo_lending/src/market.rs`, open to any signer. The market id is SHA-256 over the five parameters (loan token, collateral token, oracle, IRM, LLTV). The oracle parameter is a digest of the oracle program, the price account and the maximum price age ([D2](decisions.md)). Tests: `market_id_changes_with_every_param`, `m1_core::create_market_guards`. |
+| 2 | Permissionless market creation (5-param id) | `create_market` in `programs/argo_lending/src/market.rs`, open to any signer. The market id is SHA-256 over the five parameters (loan token, collateral token, oracle, IRM, LLTV). The oracle parameter is a digest of the oracle program (the program that writes the price), the price account, the price's source and the maximum price age ([D2](decisions.md)). Tests: `market_id_changes_with_every_param`, `oracle_digest_binds_source_id_and_version`, `m1_core::create_market_guards`, `create_market_refuses_a_feed_from_another_source`. |
 | 3 | Market / Position / vault PDAs | Config, Market, Position, LoanVault and CollateralVault are PDAs of Argo (seeds in `programs/argo_lending/core/src/lib.rs`). The two vaults are holdings of the pinned token program under Argo's seeds, so only Argo can debit them. Tests: `m1_core::vault_cannot_be_debited_directly`, `own_holding_as_vault_is_rejected`. |
 | 4 | Virtual-share accounting + inflation test | Morpho's virtual shares (`argo_core/src/shares.rs`) plus a dead deposit at market creation ([D11](decisions.md)). Inflation tests: `m1_core::donation_does_not_inflate_shares`, `near_empty_market_attacker_cannot_dilute_victim`, `supply_withdraw_rounding_loop_never_profits`; at the math level `shares::tests::empty_market_first_deposit_is_not_100_percent` and two proptests. |
 | 5 | `supply` / `withdraw` / `borrow` / `repay` / `supplyCollateral` / `withdrawCollateral` via chained calls | Handlers in `programs/argo_lending/src/ops.rs`. Every token transfer is a chained call to the token program, built in `programs/argo_lending/src/token.rs`. If a token leg fails, the whole transaction fails and Argo's accounting does not change. Tests: `m1_core::six_operations_end_to_end`, `failed_token_leg_reverts_accounting`, and the sequencer run below. |
@@ -34,7 +34,7 @@ CI runs all of this on every push to `m1` (`.github/workflows/argo-ci.yml`):
   fetched when the job runs, so a later advisory can fail a rerun of the same commit.
 - Host unit tests for `argo_core`, `irm_core`, `argo_lending_core` and `argo_lending_program`.
 - The Argo guest built for riscv32 from the committed lockfiles, and the IDL in `idl/` regenerated and compared.
-- 41 in-process tests (`programs/argo_lending/integration_tests/tests/m1_core.rs`) that run the Argo guest and
+- 43 in-process tests (`programs/argo_lending/integration_tests/tests/m1_core.rs`) that run the Argo guest and
   the pinned v2.0.1 token in LEZ v0.2.4's state machine. One of them, `compute_table`, measures the cycles and
   transaction size of `create_market` and each operation ([`compute.md`](compute.md)).
 - The sequencer run, `./harness/localnet.sh e2e`. It boots a standalone LEZ v0.2.4 sequencer, deploys the token,
@@ -53,8 +53,9 @@ The commands to run any of these locally are in the [repo README](../../README.m
 Each point, with its reason and source, is in [`decisions.md`](decisions.md). In short:
 
 - Token: the lez-programs v2.0.1 token, which testnet-legacy uses, instead of the v0.2.4 builtin (D1).
-- Oracle: a market commits to one exact price account and a maximum price age. Prices use the Q64.64 encoding
-  Logos specified, and the core rejects stale, zero, wrong-pair and future-dated prices (D2 to D7).
+- Oracle: a market commits to one exact price account, the program and source that write it, and a maximum price
+  age. Prices use the Q64.64 encoding Logos specified, and the core rejects stale, zero, wrong-pair, wrong-source and
+  future-dated prices (D2 to D7).
 - Time is in milliseconds, read from `CLOCK_01` (D8).
 - The IRM and fee fields are in the layout now, so M2 does not change it (D9, D10).
 - `create_market` makes a dead deposit (D11) and rejects a market whose two tokens are the same (D12).

@@ -97,6 +97,10 @@ fn coll_def() -> AccountId {
 fn price_acc() -> AccountId {
     AccountId::new([13; 32])
 }
+/// The `source_id` the mock feed carries and the market's descriptor names (D2).
+fn price_source() -> AccountId {
+    AccountId::new([14; 32])
+}
 
 fn definition(name: &str) -> Account {
     Account {
@@ -158,6 +162,18 @@ fn set_price(
     price: u128,
     ts: u64,
 ) {
+    set_price_from(st, id, base, quote, price, ts, price_source());
+}
+
+fn set_price_from(
+    st: &mut V03State,
+    id: AccountId,
+    base: AccountId,
+    quote: AccountId,
+    price: u128,
+    ts: u64,
+    source: AccountId,
+) {
     st.force_insert_account(
         id,
         Account {
@@ -168,7 +184,7 @@ fn set_price(
                     quote_asset: quote,
                     price,
                     timestamp: ts,
-                    source_id: AccountId::new([0; 32]),
+                    source_id: source,
                     confidence_interval: 0,
                 })
                 .unwrap(),
@@ -226,6 +242,7 @@ fn descriptor() -> OracleDescriptor {
         version: ORACLE_DESCRIPTOR_VERSION,
         oracle_program: MOCK_ORACLE,
         price_account: price_acc(),
+        source_id: price_source(),
         max_age_ms: MAX_AGE_MS,
     }
 }
@@ -932,6 +949,34 @@ fn create_market_refuses_a_wrong_pair_or_wrong_owner_feed() {
         "no market was created"
     );
     // The right feed works.
+    set_price(&mut st, price_acc(), coll_def(), loan_def(), PRICE_ONE, T0);
+    create(&mut st, params(), descriptor()).expect("create");
+}
+
+/// D2: the descriptor names who writes the price. A feed at the right account,
+/// with the right owner and pair, whose `source_id` is not the descriptor's, is
+/// refused when the market is created.
+#[test]
+fn create_market_refuses_a_feed_from_another_source() {
+    let mut st = base_state();
+    set_price_from(
+        &mut st,
+        price_acc(),
+        coll_def(),
+        loan_def(),
+        PRICE_ONE,
+        T0,
+        AccountId::new([15; 32]),
+    );
+    fails_with(
+        create(&mut st, params(), descriptor()),
+        "oracle source is not the market's source",
+    );
+    assert_eq!(
+        st.get_account_by_id(ids().market),
+        Account::default(),
+        "no market was created"
+    );
     set_price(&mut st, price_acc(), coll_def(), loan_def(), PRICE_ONE, T0);
     create(&mut st, params(), descriptor()).expect("create");
 }
@@ -1877,6 +1922,31 @@ fn price_account_owner_and_quote_are_checked_on_read() {
         borrow(&mut st, &bob(), id_of(&bob_loan()), 1, price_acc()),
         "price account not owned by the oracle program",
     );
+}
+
+/// D2: the source is checked on every price read too. If the market's price
+/// account later names another source, price-dependent operations refuse it;
+/// with the market's source back, the same borrow passes.
+#[test]
+fn price_from_another_source_is_rejected_on_read() {
+    let mut st = funded();
+    let before = market_state(&st);
+    set_price_from(
+        &mut st,
+        price_acc(),
+        coll_def(),
+        loan_def(),
+        PRICE_ONE,
+        T0,
+        AccountId::new([15; 32]),
+    );
+    fails_with(
+        borrow(&mut st, &bob(), id_of(&bob_loan()), 1, price_acc()),
+        "oracle source is not the market's source",
+    );
+    assert_eq!(market_state(&st), before);
+    set_price(&mut st, price_acc(), coll_def(), loan_def(), PRICE_ONE, T0);
+    borrow(&mut st, &bob(), id_of(&bob_loan()), 1, price_acc()).expect("the market's source");
 }
 
 /// D15: a receiver must be a holding owned by the pinned token program; a
