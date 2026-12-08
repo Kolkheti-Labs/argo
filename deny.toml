@@ -28,6 +28,18 @@ ignore = [
   { id = "RUSTSEC-2025-0137", reason = "ruint reciprocal_mg10 (division). Argo does not use ruint; it is in the guest through risc0-binfmt (proving-job ids: byte conversions only) and our =1.17.0 pin, the pin lez-programs v2.0.1 guests carry." },
   { id = "RUSTSEC-2026-0220", reason = "ruint shift overflow flags. Argo does not use ruint; it is in the guest through risc0-binfmt (proving-job ids: byte conversions only) and our =1.17.0 pin, the pin lez-programs v2.0.1 guests carry." },
 
+  # --- Yanked crate versions (checked against the crates.io index at run time, like the advisories) ---
+  # risc0 yanked every release below risc0-zkvm 3.1.0 on 2026-11-19, after advisory GHSA-g6qg-9j8p-7j87 (Groth16
+  # verifier and recursion circuit; fixed in 3.1.0). LEZ v0.2.4, which Argo builds against, pins risc0-zkvm 3.0.5;
+  # LEZ v0.4.1 uses 3.1.0, and Argo moves with the 0.4 port. Builds use the committed lockfiles (--locked), which
+  # keep the yanked versions. On v0.2.4, public transactions (all of M1) are executed without proofs.
+  { crate = "risc0-zkvm@3.0.5", reason = "Yanked 2026-11-19 after GHSA-g6qg-9j8p-7j87 (fixed in 3.1.0). LEZ v0.2.4 pins 3.0.5; LEZ v0.4.1 uses 3.1.0, and Argo moves with the 0.4 port." },
+  { crate = "risc0-groth16@3.0.5", reason = "Yanked 2026-11-19 with risc0-zkvm 3.0.x (GHSA-g6qg-9j8p-7j87, fixed in 3.0.6). Comes with LEZ v0.2.4's risc0-zkvm 3.0.5." },
+  { crate = "risc0-circuit-recursion@4.0.5", reason = "Yanked 2026-11-19 with risc0-zkvm 3.0.x (GHSA-g6qg-9j8p-7j87, fixed in 4.1.0). Comes with LEZ v0.2.4's risc0-zkvm 3.0.5." },
+  { crate = "pin-project-lite@0.2.17", reason = "Yanked 2026-12-02 without a message (0.2.19 is current). Comes through tracing under risc0-groth16, and LEZ networking on the host; the lockfiles stay on the LEZ v0.2.4 set." },
+  { crate = "crypto-bigint@0.7.5", reason = "Yanked 2026-10-25 without a message. LEZ wallet dependency (k256 under keycard-rs), harness only, not in the guest." },
+  { crate = "wnaf@0.14.0", reason = "Yanked 2026-09-03 without a message. LEZ wallet dependency (k256 under keycard-rs), harness only, not in the guest." },
+
   # --- Root workspace only: host side of LEZ v0.2.4 and risc0 3.0.5, not in either guest graph ---
   # On the host, argo_lending_core and argo_lending_program reach these only through lee_core's and risc0-zkvm's
   # host features. The tests and the harness run that code; the chain does not.

@@ -72,6 +72,11 @@ Each point, with its reason and source, is in [`decisions.md`](decisions.md). In
   built.
 - Built and tested on LEZ v0.2.4 only, following Logos's direction that delivery teams stay on 0.2.4 until 0.4
   ([logos-co/ecosystem issue 251](https://github.com/logos-co/ecosystem/issues/251)).
+- LEZ v0.2.4 pins risc0-zkvm 3.0.5. risc0 yanked it on 2026-11-19 after advisory
+  [GHSA-g6qg-9j8p-7j87](https://github.com/risc0/risc0/security/advisories/GHSA-g6qg-9j8p-7j87) (fixed in 3.1.0,
+  which LEZ v0.4.1 uses). Builds work from the committed lockfiles (`--locked`); resolving without them fails
+  because `=3.0.5` is yanked. Argo moves to 3.1.0 with the 0.4 port. M1's public transactions are executed
+  without proofs on v0.2.4 ([`compute.md`](compute.md)).
 - Interest is 0 until M2. Liquidation and flash loans are M3. Real oracle feeds and per-feed maximum ages are M4.
 - Until M3 adds managers (F17), only a position's owner can withdraw, borrow or withdraw collateral, and that owner
   must be a program-owned account (D15, D17).
