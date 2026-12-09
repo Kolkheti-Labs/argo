@@ -25,7 +25,7 @@ use lee::{
     PublicKey, PublicTransaction, V03State,
 };
 use lee_core::account::{Account, AccountId, AccountWithMetadata, Data, Nonce};
-use lee_core::program::{InstructionData, ProgramId, ProgramOutput};
+use lee_core::program::{InstructionData, PdaSeed, ProgramId, ProgramOutput};
 use risc0_zkvm::{default_executor, ExecutorEnv};
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -1960,6 +1960,487 @@ fn receiver_not_owned_by_the_token_program_is_rejected() {
         "holding not owned by the pinned token program",
     );
     assert_eq!(market_state(&st), before);
+}
+
+// ------------------------------------------------------- relayed authority ----
+
+/// What a guarded handler says when an authority reaches it through a program
+/// that does not own the authority's account (D19).
+const RELAYED: &str = "authority relayed by a program that does not own it";
+
+fn relay() -> ProgramId {
+    argo_lending_methods::TEST_RELAY_ID
+}
+
+/// Deploy the test-only relay: a program the owner signs for, which hands its
+/// accounts on to Argo (`methods/guest/src/bin/test_relay.rs`).
+fn deploy_relay(st: &mut V03State) {
+    deploy(st, argo_lending_methods::TEST_RELAY_ELF);
+}
+
+/// Send `ix` to Argo through the relay. `signers` sign the relay's
+/// transaction, and LEZ v0.2.4 passes their authorisation on to Argo; accounts
+/// that are the relay's PDAs under `seeds` are authorised too.
+fn submit_via_relay(
+    st: &mut V03State,
+    accounts: Vec<AccountId>,
+    signers: &[&PrivateKey],
+    ix: &Instruction,
+    seeds: Vec<PdaSeed>,
+) -> Result<(), lee::error::LeeError> {
+    let nonces = signers
+        .iter()
+        .map(|k| st.get_account_by_id(id_of(k)).nonce)
+        .collect();
+    let data = risc0_zkvm::serde::to_vec(ix).unwrap();
+    let msg =
+        public_transaction::Message::try_new(relay(), accounts, nonces, &(argo(), data, seeds))?;
+    let ws = public_transaction::WitnessSet::for_message(&msg, signers);
+    st.transition_from_public_transaction(&PublicTransaction::new(msg, ws), 1, T0)
+}
+
+/// The accounts a refused call must leave as they were.
+fn snapshot(st: &V03State, ids: &[AccountId]) -> Vec<Account> {
+    ids.iter().map(|id| st.get_account_by_id(*id)).collect()
+}
+
+/// An attacker's empty holdings of the loan and the collateral token.
+fn thief_holdings(st: &mut V03State) -> (AccountId, AccountId) {
+    let (loan, coll) = (id_of(&key(40)), id_of(&key(41)));
+    st.force_insert_account(loan, holding(loan_def(), 0));
+    st.force_insert_account(coll, holding(coll_def(), 0));
+    (loan, coll)
+}
+
+/// D19 (Logos M1 review): Alice signs a transaction to another program, which
+/// asks Argo to withdraw her supply to an attacker. Refused, and nothing moves;
+/// Alice can still withdraw herself.
+#[test]
+fn relayed_withdraw_is_refused() {
+    let mut st = funded();
+    deploy_relay(&mut st);
+    let (thief, _) = thief_holdings(&mut st);
+    let i = ids();
+    let a = id_of(&alice());
+    let accounts = vec![
+        i.market,
+        position(&a),
+        i.loan_vault,
+        thief,
+        a,
+        CLOCK_01_ACCOUNT_ID,
+    ];
+    let before = snapshot(&st, &accounts);
+    fails_with(
+        submit_via_relay(
+            &mut st,
+            accounts.clone(),
+            &[&alice()],
+            &Instruction::Withdraw {
+                assets: 500_000,
+                shares: 0,
+                on_behalf: a,
+            },
+            vec![],
+        ),
+        RELAYED,
+    );
+    assert_eq!(snapshot(&st, &accounts), before, "nothing moved");
+    withdraw(&mut st, &alice(), a, id_of(&alice2()), 500_000).expect("alice withdraws herself");
+}
+
+/// D19: the same through `borrow`: Bob signs for another program, which borrows
+/// against his collateral to an attacker. Refused; Bob can still borrow himself.
+#[test]
+fn relayed_borrow_is_refused() {
+    let mut st = funded();
+    deploy_relay(&mut st);
+    let (thief, _) = thief_holdings(&mut st);
+    let i = ids();
+    let b = id_of(&bob());
+    let accounts = vec![
+        i.market,
+        position(&b),
+        i.loan_vault,
+        thief,
+        b,
+        price_acc(),
+        CLOCK_01_ACCOUNT_ID,
+    ];
+    let before = snapshot(&st, &accounts);
+    fails_with(
+        submit_via_relay(
+            &mut st,
+            accounts.clone(),
+            &[&bob()],
+            &Instruction::Borrow {
+                assets: 500_000,
+                shares: 0,
+                on_behalf: b,
+            },
+            vec![],
+        ),
+        RELAYED,
+    );
+    assert_eq!(snapshot(&st, &accounts), before, "nothing moved");
+    borrow(&mut st, &bob(), id_of(&bob_loan()), 500_000, price_acc()).expect("bob borrows himself");
+}
+
+/// D19: the same through `withdraw_collateral`. Refused; Bob can still withdraw
+/// his collateral himself.
+#[test]
+fn relayed_withdraw_collateral_is_refused() {
+    let mut st = funded();
+    deploy_relay(&mut st);
+    let (_, thief) = thief_holdings(&mut st);
+    let i = ids();
+    let b = id_of(&bob());
+    let accounts = vec![
+        i.market,
+        position(&b),
+        i.coll_vault,
+        thief,
+        b,
+        price_acc(),
+        CLOCK_01_ACCOUNT_ID,
+    ];
+    let before = snapshot(&st, &accounts);
+    fails_with(
+        submit_via_relay(
+            &mut st,
+            accounts.clone(),
+            &[&bob()],
+            &Instruction::WithdrawCollateral {
+                assets: 2_000_000,
+                on_behalf: b,
+            },
+            vec![],
+        ),
+        RELAYED,
+    );
+    assert_eq!(snapshot(&st, &accounts), before, "nothing moved");
+    withdraw_collateral(&mut st, &bob(), id_of(&bob_coll2()), 2_000_000)
+        .expect("bob withdraws his collateral himself");
+}
+
+/// D19: the admin signs for another program, which enables an LLTV in the
+/// admin's name. Refused; the admin can still enable it directly.
+#[test]
+fn relayed_enable_lltv_is_refused() {
+    let mut st = base_state();
+    deploy_relay(&mut st);
+    let accounts = vec![config_id(&argo()), id_of(&admin())];
+    let lltv = 900_000_000_000_000_000;
+    let before = snapshot(&st, &accounts);
+    fails_with(
+        submit_via_relay(
+            &mut st,
+            accounts.clone(),
+            &[&admin()],
+            &Instruction::EnableLltv { lltv },
+            vec![],
+        ),
+        RELAYED,
+    );
+    assert_eq!(snapshot(&st, &accounts), before, "config unchanged");
+    submit(
+        &mut st,
+        accounts,
+        &[&admin()],
+        &Instruction::EnableLltv { lltv },
+    )
+    .expect("admin enables it directly");
+}
+
+/// D19: the same for `enable_irm`.
+#[test]
+fn relayed_enable_irm_is_refused() {
+    let mut st = base_state();
+    deploy_relay(&mut st);
+    let accounts = vec![config_id(&argo()), id_of(&admin())];
+    let irm = [5; 8];
+    let before = snapshot(&st, &accounts);
+    fails_with(
+        submit_via_relay(
+            &mut st,
+            accounts.clone(),
+            &[&admin()],
+            &Instruction::EnableIrm { irm },
+            vec![],
+        ),
+        RELAYED,
+    );
+    assert_eq!(snapshot(&st, &accounts), before, "config unchanged");
+    submit(
+        &mut st,
+        accounts,
+        &[&admin()],
+        &Instruction::EnableIrm { irm },
+    )
+    .expect("admin enables it directly");
+}
+
+/// D19: the genesis admin signs for another program, which initialises Argo.
+/// Refused, so the config stays empty; a direct `initialize` still works.
+#[test]
+fn relayed_initialize_is_refused() {
+    let mut st = V03State::new();
+    deploy(&mut st, TOKEN_BIN);
+    deploy(&mut st, argo_lending_methods::ARGO_LENDING_ELF);
+    deploy_relay(&mut st);
+    let accounts = vec![config_id(&argo()), id_of(&admin())];
+    fails_with(
+        submit_via_relay(
+            &mut st,
+            accounts.clone(),
+            &[&admin()],
+            &Instruction::Initialize,
+            vec![],
+        ),
+        RELAYED,
+    );
+    assert_eq!(
+        snapshot(&st, &accounts),
+        vec![Account::default(), Account::default()],
+        "config and admin untouched"
+    );
+    submit(&mut st, accounts, &[&admin()], &Instruction::Initialize).expect("direct initialize");
+}
+
+/// D19: a program can still hold positions, through a PDA it owns, and act on
+/// them by calling Argo itself, as a vault would. The relay plays that program:
+/// Alice supplies and Bob adds collateral for the relay's PDA, then the relay
+/// withdraws, borrows and withdraws collateral for it. Without the PDA's seed
+/// the PDA is not authorised, and SPEL's signer check refuses the call.
+#[test]
+fn a_program_acts_for_a_pda_it_owns() {
+    let mut st = funded();
+    deploy_relay(&mut st);
+    let seed = PdaSeed::new([77; 32]);
+    let pda = AccountId::for_public_pda(&relay(), &seed);
+    // A PDA the relay has claimed, so it is program-owned (D15, D17).
+    st.force_insert_account(
+        pda,
+        Account {
+            program_owner: relay(),
+            ..Account::default()
+        },
+    );
+    let i = ids();
+    supply(&mut st, &alice(), 10_000, pda).expect("alice supplies for the PDA");
+    supply_collateral(&mut st, &bob(), 10_000, pda).expect("bob adds collateral for the PDA");
+
+    let withdraw_accounts = vec![
+        i.market,
+        position(&pda),
+        i.loan_vault,
+        id_of(&alice2()),
+        pda,
+        CLOCK_01_ACCOUNT_ID,
+    ];
+    let withdraw_ix = Instruction::Withdraw {
+        assets: 4_000,
+        shares: 0,
+        on_behalf: pda,
+    };
+    fails_with(
+        submit_via_relay(
+            &mut st,
+            withdraw_accounts.clone(),
+            &[],
+            &withdraw_ix,
+            vec![],
+        ),
+        "must be a signer",
+    );
+    submit_via_relay(&mut st, withdraw_accounts, &[], &withdraw_ix, vec![seed])
+        .expect("withdraw through the owning program");
+    submit_via_relay(
+        &mut st,
+        vec![
+            i.market,
+            position(&pda),
+            i.loan_vault,
+            id_of(&bob_loan()),
+            pda,
+            price_acc(),
+            CLOCK_01_ACCOUNT_ID,
+        ],
+        &[],
+        &Instruction::Borrow {
+            assets: 1_000,
+            shares: 0,
+            on_behalf: pda,
+        },
+        vec![seed],
+    )
+    .expect("borrow through the owning program");
+    submit_via_relay(
+        &mut st,
+        vec![
+            i.market,
+            position(&pda),
+            i.coll_vault,
+            id_of(&bob_coll2()),
+            pda,
+            price_acc(),
+            CLOCK_01_ACCOUNT_ID,
+        ],
+        &[],
+        &Instruction::WithdrawCollateral {
+            assets: 5_000,
+            on_behalf: pda,
+        },
+        vec![seed],
+    )
+    .expect("withdraw collateral through the owning program");
+
+    assert_eq!(balance(&st, id_of(&alice2())), 4_000);
+    assert_eq!(balance(&st, id_of(&bob_loan())), 1_000);
+    assert_eq!(balance(&st, id_of(&bob_coll2())), 5_000);
+    let p = position_state(&st, &pda);
+    assert_eq!(p.collateral, 5_000);
+    assert!(p.borrow_shares > 0, "the PDA owes the borrow");
+}
+
+/// D19 and D17: a token holding at a program's PDA is owned by the token
+/// program, not by that program, so the program cannot act for a position the
+/// holding owns. The relay can supply from its holding with the holding as
+/// `on_behalf` (supply is not guarded), but the withdrawal is refused: the
+/// position is locked until manager authorisation (F17, M3). A program holds
+/// positions through an account it owns instead (previous test).
+#[test]
+fn a_program_cannot_act_for_its_token_holding() {
+    let mut st = funded();
+    deploy_relay(&mut st);
+    let seed = PdaSeed::new([78; 32]);
+    let pda_holding = AccountId::for_public_pda(&relay(), &seed);
+    // A loan-token holding the relay initialised at its PDA (owned by the token program).
+    st.force_insert_account(pda_holding, holding(loan_def(), 10_000));
+    let i = ids();
+    submit_via_relay(
+        &mut st,
+        vec![
+            i.market,
+            position(&pda_holding),
+            i.loan_vault,
+            pda_holding,
+            CLOCK_01_ACCOUNT_ID,
+        ],
+        &[],
+        &Instruction::Supply {
+            assets: 10_000,
+            shares: 0,
+            on_behalf: pda_holding,
+        },
+        vec![seed],
+    )
+    .expect("supply from the program's holding, for that holding");
+    assert_eq!(balance(&st, pda_holding), 0);
+    let accounts = vec![
+        i.market,
+        position(&pda_holding),
+        i.loan_vault,
+        id_of(&alice2()),
+        pda_holding,
+        CLOCK_01_ACCOUNT_ID,
+    ];
+    let before = snapshot(&st, &accounts);
+    fails_with(
+        submit_via_relay(
+            &mut st,
+            accounts.clone(),
+            &[],
+            &Instruction::Withdraw {
+                assets: 10_000,
+                shares: 0,
+                on_behalf: pda_holding,
+            },
+            vec![seed],
+        ),
+        RELAYED,
+    );
+    assert_eq!(snapshot(&st, &accounts), before, "nothing moved");
+}
+
+/// D20 (Logos M1 review): a borrow by shares that rounds down to zero assets is
+/// refused. On an empty borrow side 999_999 shares pay
+/// floor(999_999 × 1 / 1_000_000) = 0; such borrows would mint debt shares for
+/// nothing. One more share pays 1 and goes through.
+#[test]
+fn borrow_paying_zero_assets_is_refused() {
+    let mut st = funded();
+    let i = ids();
+    let b = id_of(&bob());
+    let accounts = vec![
+        i.market,
+        position(&b),
+        i.loan_vault,
+        id_of(&bob_loan()),
+        b,
+        price_acc(),
+        CLOCK_01_ACCOUNT_ID,
+    ];
+    let before = snapshot(&st, &accounts);
+    fails_with(
+        submit_as(
+            &mut st,
+            accounts.clone(),
+            &[&bob()],
+            Instruction::Borrow {
+                assets: 0,
+                shares: 999_999,
+                on_behalf: b,
+            },
+        ),
+        "borrow pays zero assets",
+    );
+    assert_eq!(snapshot(&st, &accounts), before, "nothing moved");
+    submit_as(
+        &mut st,
+        accounts,
+        &[&bob()],
+        Instruction::Borrow {
+            assets: 0,
+            shares: 1_000_000,
+            on_behalf: b,
+        },
+    )
+    .expect("a borrow that pays one unit");
+    assert_eq!(balance(&st, id_of(&bob_loan())), 1);
+    let m = market_state(&st);
+    assert_eq!(
+        (m.total_borrow_assets, m.total_borrow_shares),
+        (1, 1_000_000)
+    );
+}
+
+/// D2 (Logos M1 review): `create_market` refuses Argo's own id and the pinned
+/// token program as `oracle_program`; neither writes prices, and users choose
+/// what their accounts contain. No market is created.
+#[test]
+fn create_market_refuses_argo_or_the_token_program_as_oracle() {
+    for (program, reason) in [
+        (argo(), "oracle program is argo"),
+        (TOKEN_PROGRAM_ID, "oracle program is the token program"),
+    ] {
+        let mut st = base_state();
+        let d = OracleDescriptor {
+            oracle_program: program,
+            ..descriptor()
+        };
+        let p = MarketParams {
+            oracle: oracle_digest(&d),
+            ..params()
+        };
+        let market = market_account_id(&argo(), &market_id(&p));
+        fails_with(create(&mut st, p, d), reason);
+        assert_eq!(
+            st.get_account_by_id(market),
+            Account::default(),
+            "no market was created"
+        );
+    }
 }
 
 // -------------------------------------------------------------- compute ----

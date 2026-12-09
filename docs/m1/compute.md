@@ -1,6 +1,6 @@
 # M1 compute: cycles and transaction sizes
 
-Measured on LEZ v0.2.4, for `create_market` and the six operations, on hetzner2 (8 vCPU), 2026-12-08. These are
+Measured on LEZ v0.2.4, for `create_market` and the six operations, on hetzner2 (8 vCPU), 2026-12-09. These are
 measurements of the v0.2.4 build, not a prediction for LEZ 0.4. The guest embeds source paths in its panic
 messages (`docs/m0/riscv32-build.md`), so image ids and exact counts move slightly with the checkout directory.
 
@@ -22,19 +22,22 @@ RISC0_DEV_MODE=1 cargo test --locked --release -p argo_integration_tests --test 
 
 ## Results
 
-Guest built with `overflow-checks` (D18), with `source_id` in the oracle descriptor (D2). Against the 2026-12-01
-measurement without `source_id`, the descriptor's extra 32 bytes, stored in Market, add 1.7% to 2.5% to Argo's own
-execution in the six operations and 3.2% in `create_market`, and 48 bytes to the `create_market` transaction.
+Guest built with `overflow-checks` (D18), `source_id` in the oracle descriptor (D2), the caller check (D19) and the
+zero-asset borrow check (D20). On 2026-12-08, against the 2026-12-01 measurement without `source_id`, the
+descriptor's extra 32 bytes, stored in Market, added 1.7% to 2.5% to Argo's own execution in the six operations and
+3.2% in `create_market`, and 48 bytes to the `create_market` transaction. Against the 2026-12-08 table, before D19
+and D20, every count below moved down by less than 0.35%, the unchanged token program's legs included, so the two
+checks cost less than the variation between builds. Transaction sizes are unchanged.
 
 | Operation | Argo | Token legs | Transaction total | Largest execution, % of 32M | Transaction bytes |
 |---|---:|---|---:|---:|---:|
-| `create_market` | 999,059 | 106,584 + 106,584 + 132,987 | 1,345,214 | 2.97% | 896 |
-| `supply` | 569,886 | 132,987 | 702,873 | 1.69% | 404 |
-| `supply_collateral` | 514,308 | 133,197 | 647,505 | 1.53% | 356 |
-| `borrow` | 741,419 | 133,122 | 874,541 | 2.20% | 468 |
-| `repay` | 567,257 | 133,122 | 700,379 | 1.69% | 404 |
-| `withdraw_collateral` | 739,682 | 133,182 | 872,864 | 2.20% | 452 |
-| `withdraw` | 640,022 | 133,212 | 773,234 | 1.90% | 436 |
+| `create_market` | 995,622 | 106,464 + 106,279 + 132,867 | 1,341,232 | 2.96% | 896 |
+| `supply` | 568,846 | 132,867 | 701,713 | 1.69% | 404 |
+| `supply_collateral` | 512,744 | 132,896 | 645,640 | 1.52% | 356 |
+| `borrow` | 739,948 | 133,002 | 872,950 | 2.20% | 468 |
+| `repay` | 565,919 | 133,002 | 698,921 | 1.68% | 404 |
+| `withdraw_collateral` | 737,676 | 132,877 | 870,553 | 2.19% | 452 |
+| `withdraw` | 638,972 | 133,092 | 772,064 | 1.90% | 436 |
 
 - The token legs run the lez-programs v2.0.1 token. `create_market` makes two `InitializeAccount` calls and one
   `Transfer`; each operation makes one `Transfer`.

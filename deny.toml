@@ -9,7 +9,7 @@
 # of the same commit; it is then triaged here. One file serves three workspaces, so an entry needed by one of them
 # shows up as "not encountered" (a warning) in the others.
 #
-# Reviewed 2026-12-08 against the lockfiles at this commit. The lockfiles are not upgraded to clear advisories:
+# Reviewed 2026-12-09 against the lockfiles at this commit. The lockfiles are not upgraded to clear advisories:
 # they follow the LEZ v0.2.4, SPEL 1ef0500f and risc0 3.0.5 pins (README, "Pinned dependencies").
 
 [advisories]
@@ -37,6 +37,9 @@ ignore = [
   { crate = "risc0-groth16@3.0.5", reason = "Yanked 2026-11-19 with risc0-zkvm 3.0.x (GHSA-g6qg-9j8p-7j87, fixed in 3.0.6). Comes with LEZ v0.2.4's risc0-zkvm 3.0.5." },
   { crate = "risc0-circuit-recursion@4.0.5", reason = "Yanked 2026-11-19 with risc0-zkvm 3.0.x (GHSA-g6qg-9j8p-7j87, fixed in 4.1.0). Comes with LEZ v0.2.4's risc0-zkvm 3.0.5." },
   { crate = "pin-project-lite@0.2.17", reason = "Yanked 2026-12-02 without a message (0.2.19 is current). Comes through tracing under risc0-groth16, and LEZ networking on the host; the lockfiles stay on the LEZ v0.2.4 set." },
+  { crate = "serde@1.0.229", reason = "Yanked 2026-12-08 over declared Rust versions, not a defect: serde_core 1.0.229 says Rust 1.56 but pins serde_derive 1.0.229, which needs 1.71, so an older toolchain can resolve a set it cannot build (serde-rs/serde issues 3088 and 3141). Argo's toolchains are newer. 1.0.230 changes one attribute and the declared Rust version." },
+  { crate = "serde_core@1.0.229", reason = "Yanked 2026-12-08 with serde 1.0.229 over declared Rust versions (serde-rs/serde issue 3088), not a defect." },
+  { crate = "serde_derive@1.0.229", reason = "Yanked 2026-12-08 with serde 1.0.229 over declared Rust versions (serde-rs/serde issue 3088), not a defect." },
   { crate = "crypto-bigint@0.7.5", reason = "Yanked 2026-10-25 without a message. LEZ wallet dependency (k256 under keycard-rs), harness only, not in the guest." },
   { crate = "wnaf@0.14.0", reason = "Yanked 2026-09-03 without a message. LEZ wallet dependency (k256 under keycard-rs), harness only, not in the guest." },
 

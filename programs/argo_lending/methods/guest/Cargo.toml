@@ -18,6 +18,11 @@ overflow-checks = true
 name = "argo_lending"
 path = "src/bin/argo_lending.rs"
 
+# Test-only: the relay program the in-process tests deploy (decisions.md D19).
+[[bin]]
+name = "test_relay"
+path = "src/bin/test_relay.rs"
+
 [dependencies]
 spel-framework = { git = "https://github.com/logos-co/spel.git", rev = "1ef0500f8fc8ce3ddf95523726ae159db83f744f", package = "spel-framework" }
 nssa_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.2.4", package = "lee_core" }

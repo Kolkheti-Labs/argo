@@ -2,6 +2,7 @@
 
 use crate::{check_price_account, now_ms, read_config, same, token, write, Output};
 use argo_core::shares::to_shares_down;
+use argo_lending_core::external::TOKEN_PROGRAM_ID;
 use argo_lending_core::{
     collateral_vault_id, collateral_vault_seed, dead_owner, loan_vault_id, loan_vault_seed,
     market_account_id, market_id, market_seed, oracle_digest, position_id, position_seed, Market,
@@ -67,6 +68,16 @@ pub fn create_market(
         oracle.oracle_program,
         lee_core::program::DEFAULT_PROGRAM_ID,
         "oracle program must not be the default program id"
+    );
+    // D2: neither writes prices, and users choose what their accounts hold
+    // (Argo's markets and positions; token definitions and holdings).
+    assert_ne!(
+        oracle.oracle_program, self_program_id,
+        "oracle program is argo"
+    );
+    assert_ne!(
+        oracle.oracle_program, TOKEN_PROGRAM_ID,
+        "oracle program is the token program"
     );
     assert_eq!(
         params.oracle,

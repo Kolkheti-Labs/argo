@@ -3,7 +3,8 @@
 //! keep `total_borrow_assets <= total_supply_assets`.
 //!
 //! In M1 `on_behalf` must be the authorised `caller` for withdraw, borrow and
-//! withdraw_collateral; manager authorisation (F17) is M3. `supply` and
+//! withdraw_collateral, acting by its own signature or through the program that
+//! owns its account (D19); manager authorisation (F17) is M3. `supply` and
 //! `supply_collateral` refuse a plain key as `on_behalf` (D17).
 
 use crate::{
@@ -21,8 +22,13 @@ use lee_core::program::{AccountPostState, ProgramId};
 
 /// The position owner acting in person. It must be program-owned (for example a
 /// token holding): an unowned account is dropped from Argo's output once it has
-/// signed anything, so it could act once and never again (D15).
-fn assert_caller(caller: &AccountWithMetadata, on_behalf: &AccountId) {
+/// signed anything, so it could act once and never again (D15). Its authority
+/// must come from its own signature or from the program that owns it (D19).
+fn assert_caller(
+    caller: &AccountWithMetadata,
+    on_behalf: &AccountId,
+    caller_program_id: &ProgramId,
+) {
     assert!(caller.is_authorized, "caller must be authorised");
     assert_ne!(
         caller.account.program_owner,
@@ -30,6 +36,7 @@ fn assert_caller(caller: &AccountWithMetadata, on_behalf: &AccountId) {
         "caller must be a program-owned account"
     );
     assert_eq!(&caller.account_id, on_behalf, "caller is not on_behalf");
+    crate::assert_not_relayed(caller, caller_program_id);
 }
 
 /// Refuses a plain key as `on_behalf` (D17): on LEZ v0.2.4 it can never act as
@@ -219,6 +226,7 @@ pub fn withdraw(
     shares: u128,
     on_behalf: AccountId,
     self_program_id: ProgramId,
+    caller_program_id: ProgramId,
 ) -> Output {
     crate::assert_runtime_checked(&[
         &market,
@@ -229,7 +237,7 @@ pub fn withdraw(
         &clock,
     ]);
     assert_exactly_one(assets, shares);
-    assert_caller(&caller, &on_behalf);
+    assert_caller(&caller, &on_behalf, &caller_program_id);
     let (mut m, id) = read_market(&market, &self_program_id);
     assert_loan_vault(&loan_vault, &m, &id, &self_program_id);
     assert_user_holding(
@@ -360,6 +368,7 @@ pub fn withdraw_collateral(
     assets: u128,
     on_behalf: AccountId,
     self_program_id: ProgramId,
+    caller_program_id: ProgramId,
 ) -> Output {
     crate::assert_runtime_checked(&[
         &market,
@@ -371,7 +380,7 @@ pub fn withdraw_collateral(
         &clock,
     ]);
     assert_ne!(assets, 0, "zero assets");
-    assert_caller(&caller, &on_behalf);
+    assert_caller(&caller, &on_behalf, &caller_program_id);
     let (mut m, id) = read_market(&market, &self_program_id);
     assert_collateral_vault(&collateral_vault, &m, &id, &self_program_id);
     assert_user_holding(
@@ -431,6 +440,7 @@ pub fn borrow(
     shares: u128,
     on_behalf: AccountId,
     self_program_id: ProgramId,
+    caller_program_id: ProgramId,
 ) -> Output {
     crate::assert_runtime_checked(&[
         &market,
@@ -442,7 +452,7 @@ pub fn borrow(
         &clock,
     ]);
     assert_exactly_one(assets, shares);
-    assert_caller(&caller, &on_behalf);
+    assert_caller(&caller, &on_behalf, &caller_program_id);
     let (mut m, id) = read_market(&market, &self_program_id);
     assert_loan_vault(&loan_vault, &m, &id, &self_program_id);
     assert_user_holding(
@@ -469,6 +479,9 @@ pub fn borrow(
             shares,
         )
     };
+    // D20: shares that round down to no assets would be debt for nothing, and
+    // on an empty borrow side each such borrow could double total_borrow_shares.
+    assert_ne!(assets, 0, "borrow pays zero assets");
     p.borrow_shares = p
         .borrow_shares
         .checked_add(shares)

@@ -23,7 +23,12 @@ mod argo_lending {
         #[account(mut)] config: AccountWithMetadata,
         #[account(mut, signer)] admin: AccountWithMetadata,
     ) -> SpelResult {
-        let (posts, calls) = argo_lending_program::initialize(config, admin, ctx.self_program_id);
+        let (posts, calls) = argo_lending_program::initialize(
+            config,
+            admin,
+            ctx.self_program_id,
+            ctx.caller_program_id,
+        );
         Ok(spel_framework::SpelOutput::execute(posts, calls))
     }
 
@@ -34,7 +39,13 @@ mod argo_lending {
         #[account(signer)] admin: AccountWithMetadata,
         lltv: u128,
     ) -> SpelResult {
-        let (posts, calls) = argo_lending_program::enable_lltv(config, admin, lltv, ctx.self_program_id);
+        let (posts, calls) = argo_lending_program::enable_lltv(
+            config,
+            admin,
+            lltv,
+            ctx.self_program_id,
+            ctx.caller_program_id,
+        );
         Ok(spel_framework::SpelOutput::execute(posts, calls))
     }
 
@@ -45,7 +56,13 @@ mod argo_lending {
         #[account(signer)] admin: AccountWithMetadata,
         irm: ProgramId,
     ) -> SpelResult {
-        let (posts, calls) = argo_lending_program::enable_irm(config, admin, irm, ctx.self_program_id);
+        let (posts, calls) = argo_lending_program::enable_irm(
+            config,
+            admin,
+            irm,
+            ctx.self_program_id,
+            ctx.caller_program_id,
+        );
         Ok(spel_framework::SpelOutput::execute(posts, calls))
     }
 
@@ -126,6 +143,7 @@ mod argo_lending {
             shares,
             on_behalf,
             ctx.self_program_id,
+            ctx.caller_program_id,
         );
         Ok(spel_framework::SpelOutput::execute(posts, calls))
     }
@@ -171,6 +189,7 @@ mod argo_lending {
             assets,
             on_behalf,
             ctx.self_program_id,
+            ctx.caller_program_id,
         );
         Ok(spel_framework::SpelOutput::execute(posts, calls))
     }
@@ -201,6 +220,7 @@ mod argo_lending {
             shares,
             on_behalf,
             ctx.self_program_id,
+            ctx.caller_program_id,
         );
         Ok(spel_framework::SpelOutput::execute(posts, calls))
     }

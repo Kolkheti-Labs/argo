@@ -30,9 +30,11 @@ pub fn initialize(
     config: AccountWithMetadata,
     admin: AccountWithMetadata,
     self_program_id: ProgramId,
+    caller_program_id: ProgramId,
 ) -> Output {
     assert_runtime_checked(&[&config]);
     assert!(admin.is_authorized, "admin must sign Initialize");
+    assert_not_relayed(&admin, &caller_program_id);
     // Deployment has no signer, so without this anyone could initialise first
     // and take admin (D14).
     assert_eq!(
@@ -95,6 +97,21 @@ fn assert_runtime_checked(inputs: &[&AccountWithMetadata]) {
             acc.account_id
         );
     }
+}
+
+/// D19: an authority (a position owner acting in person, or the admin) acts
+/// through the transaction's own signature, or through a chained call from the
+/// program that owns its account. LEZ v0.2.4 passes a signer's authorisation
+/// on to every program the transaction calls
+/// (`lee/state_machine/src/validated_state_diff/mod.rs:264-285`), so without
+/// this any program the authority signs for could act in its name. SPEL gives
+/// a direct call `DEFAULT_PROGRAM_ID` as its caller.
+fn assert_not_relayed(authority: &AccountWithMetadata, caller_program_id: &ProgramId) {
+    assert!(
+        *caller_program_id == DEFAULT_PROGRAM_ID
+            || authority.account.program_owner == *caller_program_id,
+        "authority relayed by a program that does not own it"
+    );
 }
 
 /// Decode a Borsh account body, panicking with `what` on failure.
@@ -318,6 +335,7 @@ mod forged_input_tests {
             0,
             victim,
             ARGO,
+            DEFAULT_PROGRAM_ID,
         );
     }
 
@@ -379,13 +397,20 @@ mod forged_input_tests {
             0,
             AccountId::new([6; 32]),
             ARGO,
+            DEFAULT_PROGRAM_ID,
         );
     }
 
     #[test]
     #[should_panic(expected = "is unowned and not default, so the runtime cannot check it")]
     fn forged_admin_is_refused_in_enable_irm() {
-        let _ = admin::enable_irm(owned([1; 32]), forged([9; 32], true), [3; 8], ARGO);
+        let _ = admin::enable_irm(
+            owned([1; 32]),
+            forged([9; 32], true),
+            [3; 8],
+            ARGO,
+            DEFAULT_PROGRAM_ID,
+        );
     }
 
     #[test]
@@ -397,6 +422,29 @@ mod forged_input_tests {
             is_authorized: false,
             account_id: argo_lending_core::config_id(&ARGO),
         };
-        let _ = initialize(config, admin, ARGO);
+        let _ = initialize(config, admin, ARGO, DEFAULT_PROGRAM_ID);
+    }
+
+    /// D19: a caller's authority that reached Argo through a program that does
+    /// not own the caller's account is refused.
+    #[test]
+    #[should_panic(expected = "authority relayed by a program that does not own it")]
+    fn relayed_caller_is_refused_in_withdraw() {
+        let mut caller = owned([7; 32]);
+        caller.account.program_owner = [8; 8];
+        caller.is_authorized = true;
+        let _ = ops::withdraw(
+            owned([1; 32]),
+            owned([2; 32]),
+            owned([3; 32]),
+            owned([4; 32]),
+            caller,
+            owned([5; 32]),
+            1,
+            0,
+            AccountId::new([7; 32]),
+            ARGO,
+            [77; 8],
+        );
     }
 }
