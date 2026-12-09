@@ -34,7 +34,7 @@ fn definition_id() -> AccountId {
 
 #[derive(Debug)]
 struct Run {
-    /// Sum of segment cycles (po2-padded, what proving time scales with).
+    /// Sum of segment user cycles (`SegmentInfo::cycles`: no paging or po2 padding).
     padded: u64,
     segments: usize,
 }

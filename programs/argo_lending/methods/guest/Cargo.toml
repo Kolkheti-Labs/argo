@@ -2,16 +2,26 @@
 name = "argo_lending_guest"
 version = "0.0.1"
 edition = "2021"
+license = "MIT OR Apache-2.0"
 
 [workspace]
 
 [profile.release]
 debug = 0
 strip = "symbols"
+# Panic on arithmetic overflow anywhere in the guest, the dispatcher and its
+# dependencies included; clippy's `arithmetic_side_effects` covers only Argo's
+# workspace crates (decisions.md D18).
+overflow-checks = true
 
 [[bin]]
 name = "argo_lending"
 path = "src/bin/argo_lending.rs"
+
+# Test-only: the relay program the in-process tests deploy (decisions.md D19).
+[[bin]]
+name = "test_relay"
+path = "src/bin/test_relay.rs"
 
 [dependencies]
 spel-framework = { git = "https://github.com/logos-co/spel.git", rev = "1ef0500f8fc8ce3ddf95523726ae159db83f744f", package = "spel-framework" }
