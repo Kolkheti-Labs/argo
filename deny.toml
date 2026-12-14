@@ -1,0 +1,153 @@
+# cargo-deny configuration: https://embarkstudios.github.io/cargo-deny/checks/cfg.html
+#
+# CI (job `deny` in .github/workflows/argo-ci.yml) runs `cargo deny --locked check` with this file on three Cargo
+# workspaces: the root (host crates, tests, harness, IDL generator) and the two guest workspaces
+# (programs/argo_lending/methods/guest, spikes/vault/methods/guest), which hold what runs on chain.
+#
+# Started from LEZ v0.2.4's .deny.toml. Every ignored advisory and every licence clarification says why it is
+# accepted. Advisories come from the RustSec database fetched at run time, so one published later can fail a rerun
+# of the same commit; it is then triaged here. One file serves three workspaces, so an entry needed by one of them
+# shows up as "not encountered" (a warning) in the others.
+#
+# Reviewed 2026-12-09 against the lockfiles at this commit. The lockfiles are not upgraded to clear advisories:
+# they follow the LEZ v0.2.4, SPEL 1ef0500f and risc0 3.0.5 pins (README, "Pinned dependencies").
+
+[advisories]
+yanked = "deny"
+ignore = [
+  # --- Reach the guest workspaces too (checked in all three runs) ---
+  { id = "RUSTSEC-2024-0388", reason = "derivative is unmaintained. Proc-macro used by arkworks under risc0-groth16 (through risc0-zkvm and lee_core); runs at build time and is not compiled into the guest. LEZ v0.2.4 ignores it too." },
+  { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained. Proc-macro used by arkworks under risc0-groth16; runs at build time and is not compiled into the guest. LEZ v0.2.4 ignores it too." },
+  { id = "RUSTSEC-2025-0055", reason = "tracing-subscriber 0.2 ANSI escapes in terminal logs. Comes from ark-relations under risc0-groth16; the guest writes no terminal logs. LEZ v0.2.4 ignores it too." },
+  { id = "RUSTSEC-2026-0385", reason = "ctutils timing (non-constant-time masks). In the guest it comes from lee_core's chacha20, which Argo does not call; Argo handles no secrets, and a zkVM execution exposes no timing to other parties. On the host only the tests and the harness use it, with public test keys." },
+  { id = "RUSTSEC-2026-0649", reason = "serde_json RawValue from an untrusted Map. In the guest, SPEL parses JSON only from IDL strings its macro embeds at compile time; Argo's instructions are not JSON. On the host, the tests and the harness read JSON only from the local sequencer and their own files. Fixed in 1.0.157, published 2026-12-06." },
+  { id = "RUSTSEC-2026-0650", reason = "serde_json stack depth on untrusted input. In the guest, SPEL parses JSON only from IDL strings its macro embeds at compile time; Argo's instructions are not JSON. On the host, the tests and the harness read JSON only from the local sequencer and their own files. Fixed in 1.0.157, published 2026-12-06." },
+  { id = "RUSTSEC-2026-0659", reason = "serde_json bool map keys. In the guest, SPEL parses JSON only from IDL strings its macro embeds at compile time; Argo's instructions are not JSON. On the host, the tests and the harness read JSON only from the local sequencer and their own files. Fixed in 1.0.156, published 2026-12-06." },
+
+  # --- Guest workspaces only ---
+  { id = "RUSTSEC-2025-0137", reason = "ruint reciprocal_mg10 (division). Argo does not use ruint; it is in the guest through risc0-binfmt (proving-job ids: byte conversions only) and our =1.17.0 pin, the pin lez-programs v2.0.1 guests carry." },
+  { id = "RUSTSEC-2026-0220", reason = "ruint shift overflow flags. Argo does not use ruint; it is in the guest through risc0-binfmt (proving-job ids: byte conversions only) and our =1.17.0 pin, the pin lez-programs v2.0.1 guests carry." },
+
+  # --- Yanked crate versions (checked against the crates.io index at run time, like the advisories) ---
+  # risc0 yanked every release below risc0-zkvm 3.1.0 on 2026-11-19, after advisory GHSA-g6qg-9j8p-7j87 (Groth16
+  # verifier and recursion circuit; fixed in 3.1.0). LEZ v0.2.4, which Argo builds against, pins risc0-zkvm 3.0.5;
+  # LEZ v0.4.1 uses 3.1.0, and Argo moves with the 0.4 port. Builds use the committed lockfiles (--locked), which
+  # keep the yanked versions. On v0.2.4, public transactions (all of M1) are executed without proofs.
+  { crate = "risc0-zkvm@3.0.5", reason = "Yanked 2026-11-19 after GHSA-g6qg-9j8p-7j87 (fixed in 3.1.0). LEZ v0.2.4 pins 3.0.5; LEZ v0.4.1 uses 3.1.0, and Argo moves with the 0.4 port." },
+  { crate = "risc0-groth16@3.0.5", reason = "Yanked 2026-11-19 with risc0-zkvm 3.0.x (GHSA-g6qg-9j8p-7j87, fixed in 3.0.6). Comes with LEZ v0.2.4's risc0-zkvm 3.0.5." },
+  { crate = "risc0-circuit-recursion@4.0.5", reason = "Yanked 2026-11-19 with risc0-zkvm 3.0.x (GHSA-g6qg-9j8p-7j87, fixed in 4.1.0). Comes with LEZ v0.2.4's risc0-zkvm 3.0.5." },
+  { crate = "pin-project-lite@0.2.17", reason = "Yanked 2026-12-02 without a message (0.2.19 is current). Comes through tracing under risc0-groth16, and LEZ networking on the host; the lockfiles stay on the LEZ v0.2.4 set." },
+  { crate = "serde@1.0.229", reason = "Yanked 2026-12-08 over declared Rust versions, not a defect: serde_core 1.0.229 says Rust 1.56 but pins serde_derive 1.0.229, which needs 1.71, so an older toolchain can resolve a set it cannot build (serde-rs/serde issues 3088 and 3141). Argo's toolchains are newer. 1.0.230 changes one attribute and the declared Rust version." },
+  { crate = "serde_core@1.0.229", reason = "Yanked 2026-12-08 with serde 1.0.229 over declared Rust versions (serde-rs/serde issue 3088), not a defect." },
+  { crate = "serde_derive@1.0.229", reason = "Yanked 2026-12-08 with serde 1.0.229 over declared Rust versions (serde-rs/serde issue 3088), not a defect." },
+  { crate = "crypto-bigint@0.7.5", reason = "Yanked 2026-10-25 without a message. LEZ wallet dependency (k256 under keycard-rs), harness only, not in the guest." },
+  { crate = "wnaf@0.14.0", reason = "Yanked 2026-09-03 without a message. LEZ wallet dependency (k256 under keycard-rs), harness only, not in the guest." },
+
+  # --- Root workspace only: host side of LEZ v0.2.4 and risc0 3.0.5, not in either guest graph ---
+  # On the host, argo_lending_core and argo_lending_program reach these only through lee_core's and risc0-zkvm's
+  # host features. The tests and the harness run that code; the chain does not.
+  { id = "RUSTSEC-2023-0071", reason = "rsa Marvin attack; no fixed release. Host side of risc0/LEZ, not in the guest; Argo does no RSA. LEZ v0.2.4 ignores it too." },
+  { id = "RUSTSEC-2025-0141", reason = "bincode 1 is unmaintained. Host side of risc0/LEZ, not in the guest. LEZ v0.2.4 ignores it too." },
+  { id = "RUSTSEC-2026-0285", reason = "rustls TLS 1.3 handshake. Host-side TLS client of risc0/LEZ, not in the guest; the tests and harness use only a local sequencer." },
+  { id = "RUSTSEC-2026-0346", reason = "rustls Debug of session values. Host-side TLS client of risc0/LEZ, not in the guest." },
+  { id = "RUSTSEC-2026-0348", reason = "rustls brotli certificate decompression. Host-side TLS client of risc0/LEZ, not in the guest." },
+  { id = "RUSTSEC-2026-0349", reason = "rustls ServerHello downgrade. Host-side TLS client of risc0/LEZ, not in the guest." },
+  { id = "RUSTSEC-2026-0382", reason = "rustls-webpki distrusted intermediates. Host-side TLS client of risc0/LEZ, not in the guest." },
+  { id = "RUSTSEC-2026-0381", reason = "webpki-roots bundles distrusted emSign intermediates. Host-side TLS roots of risc0/LEZ, not in the guest." },
+  { id = "RUSTSEC-2026-0386", reason = "tokio AsyncFd I/O safety. Host-side async runtime of risc0/LEZ, not in the guest; Argo does not use AsyncFd." },
+  { id = "RUSTSEC-2026-0592", reason = "url stack overflow on nested blob: URLs. Host side of risc0/LEZ, not in the guest; Argo parses no URLs." },
+  # Only harness_runner (the localnet harness) reaches these, through LEZ's wallet, common, sequencer_service_rpc
+  # and testnet_initial_state crates; crypto-bigint 0.5 is also reached by the in-process tests through lee.
+  { id = "RUSTSEC-2026-0383", reason = "webpki-root-certs bundles distrusted emSign intermediates. Platform certificate verifier of the jsonrpsee client under LEZ's sequencer_service_rpc, harness only, not in the guest." },
+  { id = "RUSTSEC-2026-0387", reason = "crypto-bigint timing. LEZ dependency of the harness and the in-process tests, not in the guest; they use public test keys only." },
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512 backend. LEZ dependency, harness only, not in the guest." },
+  { id = "RUSTSEC-2024-0370", reason = "proc-macro-error is unmaintained. LEZ dependency, build time only, harness only. LEZ v0.2.4 ignores it too." },
+  { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml is unmaintained. LEZ dependency, harness only, not in the guest." },
+  { id = "RUSTSEC-2026-0542", reason = "humantime is unmaintained. LEZ dependency, harness only, not in the guest." },
+  { id = "RUSTSEC-2026-0525", reason = "libp2p-quic certificate expiry panic. LEZ node networking, harness only; the harness talks to a local sequencer over RPC." },
+  { id = "RUSTSEC-2026-0534", reason = "libp2p-gossipsub PRUNE backoff state. LEZ node networking, harness only." },
+  { id = "RUSTSEC-2026-0535", reason = "libp2p-gossipsub PRUNE backoff panic. LEZ node networking, harness only." },
+  { id = "RUSTSEC-2026-0536", reason = "libp2p-gossipsub GRAFT memory growth. LEZ node networking, harness only." },
+  { id = "RUSTSEC-2026-0537", reason = "libp2p-gossipsub heartbeat panic. LEZ node networking, harness only." },
+  { id = "RUSTSEC-2026-0338", reason = "quinn-proto zero-length STREAM frames. LEZ node networking, harness only." },
+  { id = "RUSTSEC-2026-0340", reason = "quinn-proto minimum ACK delay. LEZ node networking, harness only." },
+  { id = "RUSTSEC-2026-0343", reason = "quinn-proto datagram buffer accounting. LEZ node networking, harness only." },
+  { id = "RUSTSEC-2026-0523", reason = "quinn-proto MAX_STREAM_DATA stream limit. LEZ node networking, harness only." },
+  { id = "RUSTSEC-2026-0524", reason = "quinn-proto long Retry token. LEZ node networking, harness only." },
+  { id = "RUSTSEC-2026-0538", reason = "quinn-udp truncated datagram loop. LEZ node networking, harness only." },
+  { id = "RUSTSEC-2026-0118", reason = "hickory-proto 0.25.0-alpha.5 (DNS). LEZ node networking, harness only. LEZ v0.2.4 ignores it too." },
+  { id = "RUSTSEC-2026-0119", reason = "hickory-proto 0.25.0-alpha.5 (DNS). LEZ node networking, harness only. LEZ v0.2.4 ignores it too." },
+  { id = "RUSTSEC-2026-0487", reason = "hickory-proto 0.25.0-alpha.5 (DNS). LEZ node networking, harness only." },
+  { id = "RUSTSEC-2026-0489", reason = "hickory-proto 0.25.0-alpha.5 (DNS). LEZ node networking, harness only." },
+  { id = "RUSTSEC-2026-0490", reason = "hickory-proto 0.25.0-alpha.5 (DNS). LEZ node networking, harness only." },
+  { id = "RUSTSEC-2026-0491", reason = "hickory-proto 0.25.0-alpha.5 (DNS). LEZ node networking, harness only." },
+  { id = "RUSTSEC-2026-0505", reason = "hickory-proto 0.25.0-alpha.5 (DNSSEC). LEZ node networking, harness only." },
+  { id = "RUSTSEC-2026-0511", reason = "hickory-proto 0.25.0-alpha.5 (DNSSEC). LEZ node networking, harness only." },
+  { id = "RUSTSEC-2026-0512", reason = "hickory-proto 0.25.0-alpha.5 (DNSSEC). LEZ node networking, harness only." },
+  { id = "RUSTSEC-2026-0530", reason = "hickory-proto 0.25.0-alpha.5 (DNSSEC). LEZ node networking, harness only." },
+  { id = "RUSTSEC-2026-0531", reason = "hickory-proto 0.25.0-alpha.5 (DNSSEC). LEZ node networking, harness only." },
+  { id = "RUSTSEC-2026-0549", reason = "hickory-proto 0.25.0-alpha.5 (DNSSEC). LEZ node networking, harness only." },
+  { id = "RUSTSEC-2026-0550", reason = "hickory-proto 0.25.0-alpha.5 (DNSSEC). LEZ node networking, harness only." },
+  { id = "RUSTSEC-2026-0551", reason = "hickory-proto 0.25.0-alpha.5 (DNSSEC). LEZ node networking, harness only." },
+  { id = "RUSTSEC-2026-0514", reason = "hickory-resolver 0.25.0-alpha.5 (DNSSEC). LEZ node networking, harness only." },
+]
+
+[bans]
+multiple-versions = "allow"
+
+[licenses]
+# Argo is MIT OR Apache-2.0. Everything below is permissive, or file-level copyleft (MPL-2.0) that we do not modify.
+# LEZ v0.2.4 allows the same licences.
+allow = [
+  "Apache-2.0",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "CC0-1.0",
+  "CDLA-Permissive-2.0",
+  "ISC",
+  "MIT",
+  "MPL-2.0",
+  "Unicode-3.0",
+  "Zlib",
+]
+
+# These crates declare no licence in their manifests.
+# SPEL at rev 1ef0500f: its README says MIT, and the repository root has LICENSE-MIT.
+[[licenses.clarify]]
+crate = "spel-framework"
+expression = "MIT"
+license-files = []
+
+[[licenses.clarify]]
+crate = "spel-framework-core"
+expression = "MIT"
+license-files = []
+
+[[licenses.clarify]]
+crate = "spel-framework-macros"
+expression = "MIT"
+license-files = []
+
+# lez-programs v2.0.1 token_core: the repository's LICENSE is MIT. (LEZ v0.2.4 has its own token_core 0.1.0, which
+# declares "MIT or Apache-2.0"; MIT is one of its options.)
+[[licenses.clarify]]
+crate = "token_core"
+expression = "MIT"
+license-files = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-git = [
+  "https://github.com/logos-blockchain/logos-execution-zone.git",
+  "https://github.com/logos-blockchain/lez-programs.git",
+  "https://github.com/logos-blockchain/logos-blockchain.git",
+  "https://github.com/logos-blockchain/logos-blockchain-circuits.git",
+  "https://github.com/logos-blockchain/logos-blockchain-rust-rapidsnark.git",
+  "https://github.com/logos-co/spel.git",
+  "https://github.com/logos-co/Overwatch",
+  # Third-party crates LEZ v0.2.4 itself depends on by git (LEZ's own .deny.toml allows the same repos).
+  "https://github.com/EspressoSystems/jellyfish.git",
+  "https://github.com/arkworks-rs/spongefish.git",
+  "https://github.com/keycard-tech/keycard-rs",
+]

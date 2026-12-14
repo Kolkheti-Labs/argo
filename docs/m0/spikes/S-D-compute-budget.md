@@ -1,5 +1,16 @@
 # S-D — per-transaction compute budget
 
+> **Correction (2026-12-01, M1 review).** Two statements below were wrong for LEZ v0.2.4. They are left as
+> written, with this note:
+>
+> - "Public txs are proven by the sequencer": the v0.2.4 sequencer executes public transactions without proving
+>   them (`lee/state_machine/src/program/mod.rs:73-77`, "Execute the program (without proving)"). Only
+>   privacy-preserving transactions are proven, client-side. The M1 sequencer run passes at `RISC0_DEV_MODE=0` in
+>   the same time as at 1 ([`docs/m1/compute.md`](../../m1/compute.md)).
+> - "po2-padded segment sums": the figures are user cycles. risc0-zkvm 3.0.5 documents `SegmentInfo::cycles` as
+>   "user cycles without any overhead for continuations or po2 padding". The measured numbers stand; only their
+>   label was wrong. The same label in `docs/m0/verdicts.md` (S-D row) and `spike_d.rs` is corrected too.
+
 ## Question
 Do a supply-shaped and a liquidate-shaped Argo instruction fit inside one
 program execution's cycle limit with a known margin, and what does account
